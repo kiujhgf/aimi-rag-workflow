@@ -17,6 +17,7 @@
         <module>aimi-rag-open-ai</module>
         <module>aimi-rag-embedding</module>
         <module>aimi-rag-generation</module>
+        <module>aimi-rag-generation-spring-boot-starter</module>
         <module>aimi-rag-log</module>
         <module>aimi-rag-log-spring-boot-starter</module>
         <module>aimi-rag-integration-test</module>

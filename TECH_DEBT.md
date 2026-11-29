@@ -20,34 +20,6 @@
 - **状态**：待处理
 - **说明**：方向明确（支持任意子图作为循环单元），属功能增强，可延后实现
 
-### W-002 上下文压缩 Step（ContextCompressionStep）
-
-- **模块/位置**：aimi-rag-generation
-- **优先级**：中
-- **状态**：待处理
-- **说明**：方案二下 `ChatGenerationStep` 仅透传 `List<Message>`，压缩需作为独立 Step 实现；方向明确（LLM 摘要压缩、重要性/时间衰减、多级记忆），可延后实现
-
-### W-004 会话记忆管理 Step（记忆加载 / 写回）
-
-- **模块/位置**：aimi-rag-generation
-- **优先级**：中
-- **状态**：待处理
-- **说明**：方案二下多轮记忆由独立 Step 负责——按 `conversation_id` 读取历史并拼装完整 `List<Message>` 放入 ctx，本轮结束后写回存储，与 `ChatGenerationStep` 解耦；方向明确，可延后实现
-
-### W-005 ChatGenerationStep 暴露 token 消耗（Usage）
-
-- **模块/位置**：aimi-rag-generation（ChatGenerationStep）
-- **优先级**：中
-- **状态**：待处理
-- **说明**：当前 `doProcess` 仅返回文本，丢弃了 `ChatResponse.getMetadata().getUsage()`；需提供方式将 promptTokens / completionTokens / totalTokens 写入 FlowContext 或富结果 DTO；方向明确，可延后实现
-
-### W-008 聊天记忆/历史的 starter 自动装配
-
-- **模块/位置**：aimi-rag-log-spring-boot-starter（扩展 `ChatMessageRepository` / `ChatTurnUsageRepository` / 默认 `ChatMemory` / `ChatHistoryRecordingAdvisor` 自动装配）
-- **优先级**：低
-- **状态**：待处理
-- **说明**：本次 `chat-memory-history-management` 变更中，starter 自动装配部分暂缓——即 DataSource 存在时自动装配 `ChatMessageRepository` / `ChatTurnUsageRepository`、默认 `ChatMemory` bean、`ChatHistoryRecordingAdvisor`（含 `aimi.rag.chat.history.enabled` 开关），并在 `LogSchemaInitializer` 中建 `chat_message` / `chat_turn_usage` 表。用户明确「暂时不做，需要时再提需求」；方向明确（复用现有 `LogPersistenceAutoConfiguration` 的 DataSource 解析与建表机制），可延后实现。
-
 ### 已完成（Completed）
 
 ### W-003 aimi-rag-log 可插拔化（去 JPA/MyBatis 依赖）
@@ -72,6 +44,34 @@
 - **说明**：当前 `aimi-rag-log` 按约定不提供任何 AutoConfiguration / 自动注入 / 配置项，使用方需手动创建 `LogSchemaInitializer`、`FlowExecutionJpaRepository`、`PersistentExecutionListener` 并自行调用 `initialize()` 与 `flow.addListener(...)`。可另建独立 starter 模块，将这些装配收敛到自动配置中，方便 Spring Boot 项目开箱使用。需明确：① 配置项范围（方言覆盖、`flow_name`、是否启动时建表、输入快照的 includeKeys 与大小上限、是否自动注册监听器）；② 与现有 `DataSource` 的协作方式（`@ConditionalOnSingleCandidate`、多数据源时如何选择）；③ 全部 Bean 使用 `@ConditionalOnMissingBean` 允许用户覆盖；④ starter 自身的 Spring Boot 版本与依赖边界，避免把 Boot 依赖反向引入 `aimi-rag-log`；⑤ 自动建表默认关闭还是开启（`initialize()` 失败仅 WARN，开启后可能掩盖结构问题）。
 - **实现**：新增 `aimi-rag-log-spring-boot-starter`。`LogPersistenceAutoConfiguration` 自动提供 `FlowExecutionRepository`、`PersistentExecutionListener` 与 `LogSchemaInitializer`，并通过 `BeanPostProcessor` 把容器内所有 `FlowExecutionListener` 挂到所有 Spring 管理的 `Flow` bean；全部 Bean 可覆盖，`aimi.rag.log.enabled=false` 可关闭。数据源支持单库/`@Primary`，或用 `aimi.rag.log.data-source-bean-name` 显式指定。`aimi.rag.log.initialize-schema` 默认 `true`，启动时调用 `LogSchemaInitializer.initialize()`；`flow_name` 与输入快照配置暂未提供。
 
+### W-002 上下文压缩 Step（ContextCompressionStep）
+
+- **模块/位置**：aimi-rag-generation
+- **优先级**：中
+- **状态**：已完成（`CompressingChatMemory`，非独立 Step；重要性/时间衰减、多级记忆仍未做）
+- **说明**：已通过 `CompressingChatMemory`（`ChatMemory` 实现）做 LLM 摘要压缩；重要性/时间衰减、多级记忆仍未实现。
+
+### W-004 会话记忆管理 Step（记忆加载 / 写回）
+
+- **模块/位置**：aimi-rag-generation
+- **优先级**：中
+- **状态**：已完成（`MessageChatMemoryAdvisor` + `ChatMemory`，非独立 Step）
+- **说明**：已通过 `MessageChatMemoryAdvisor` + `ChatMemory` 内嵌于 `ChatGenerationStep` 实现多轮记忆。
+
+### W-008 聊天记忆/历史的 starter 自动装配
+
+- **模块/位置**：aimi-rag-generation-spring-boot-starter
+- **优先级**：低
+- **状态**：已完成（`ChatHistoryAutoConfiguration`；默认 `ChatMemory` bean 仍未做）
+- **说明**：已新增 `aimi-rag-generation-spring-boot-starter`，自动装配三个 Repository、`ChatHistoryRecordingAdvisor` 与建表；默认 `ChatMemory` bean 仍未做。
+
+### W-005 ChatGenerationStep 暴露 token 消耗（Usage）
+
+- **模块/位置**：aimi-rag-generation（ChatGenerationStep）
+- **优先级**：中
+- **状态**：已完成（`ChatHistoryRecordingAdvisor` 记录 token 用量）
+- **说明**：已通过 `ChatHistoryRecordingAdvisor` 将 promptTokens / completionTokens / totalTokens 记录到 `chat_turn_usage`；token 仅需记录逻辑即可
+
 ## 技术债务（Technical Debt）
 
 ### TD-001 Flow 嵌套支持（子流程）
@@ -80,14 +80,14 @@
 - **类型**：待明确方案
 - **优先级**：中
 - **状态**：待处理
-- **说明**：初步方案为新增包装 Step（`FlowStep`/`SubFlowStep`）传入 `Flow`，但不确定能否覆盖嵌套 + 循环 / 并行等所有场景，且输入/输出映射、`FlowContext` 共享或隔离、监听器/持久化/错误路由如何衔接尚未明确
+- **说明**：初步方案为新增包装 Step（`FlowStep`/`SubFlowStep`）传入 `Flow`，但不确定能否覆盖嵌套 + 循环 / 并行等所有场景，且输入/输出映射、`FlowContext` 共享或隔离、监听器/持久化/错误路由如何衔接尚未明确；另需考虑子流程也可以作为 skill / function call 的方式调用
 
 ### TD-002 JdbcChatMemory 是否可避免 spring-jdbc 依赖
 
 - **位置**：aimi-rag-generation
 - **类型**：待学习调研
 - **优先级**：低
-- **状态**：待处理
+- **状态**：取消（已分析，无需修改）
 - **说明**：不确定能否用纯 JDBC（`DataSource`/`Connection`）或复用现有 log 设施替代 `JdbcTemplate`，需调研后再判定
 
 ### TD-003 ChatMemory 的「历史」与「记忆」区分
@@ -95,8 +95,8 @@
 - **位置**：aimi-rag-generation
 - **类型**：待明确方案
 - **优先级**：低
-- **状态**：待处理
-- **说明**：Spring AI `ChatMemory` 只存原始对话历史而非语义化记忆；不确定「历史」与「记忆」该分开存还是合并存，存储模型尚不明确
+- **状态**：已完成（记忆与历史分表）
+- **说明**：已明确分开存——记忆走 `ChatMemory`（窗口/压缩），历史走 `chat_message`/`chat_turn_usage`（全量审计）
 
 ### TD-004 多模态支持
 
