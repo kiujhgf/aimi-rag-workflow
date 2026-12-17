@@ -1,7 +1,6 @@
 package io.github.aimi.rag.workflow.ingest.step.chunking;
 
 import io.github.aimi.rag.workflow.core.exception.StepExecuteException;
-import io.github.aimi.rag.workflow.core.model.FlowContext;
 import io.github.aimi.rag.workflow.core.resolver.DefaultInputResolver;
 import io.github.aimi.rag.workflow.core.resolver.DefaultOutputResolver;
 import io.github.aimi.rag.workflow.core.resolver.InputResolver;
@@ -9,9 +8,17 @@ import io.github.aimi.rag.workflow.core.resolver.OutputResolver;
 import io.github.aimi.rag.workflow.ingest.model.Chunk;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
-public class RecursiveCharacterChunkingStep extends ChunkingStep {
+public class RecursiveCharacterChunkingStep extends AbstractChunkingStep {
+
+    /** 上下文中的文本列表 key。 */
+    public static final String TEXTS_KEY = "texts";
+
+    /** 输出到上下文中的分块列表 key。 */
+    public static final String CHUNKS_KEY = "chunks";
 
     private static final List<String> DEFAULT_SEPARATORS = List.of("\n\n", "\n", " ", "");
 
@@ -19,7 +26,7 @@ public class RecursiveCharacterChunkingStep extends ChunkingStep {
     private final int overlap;
     private final List<String> separators;
 
-    private RecursiveCharacterChunkingStep(int chunkSize, int overlap, List<String> separators, InputResolver<List<String>> inputResolver, OutputResolver<List<Chunk>> outputResolver) {
+    private RecursiveCharacterChunkingStep(int chunkSize, int overlap, List<String> separators, InputResolver inputResolver, OutputResolver outputResolver) {
         super(inputResolver, outputResolver);
         this.chunkSize = chunkSize;
         this.overlap = overlap;
@@ -36,12 +43,14 @@ public class RecursiveCharacterChunkingStep extends ChunkingStep {
     }
 
     @Override
-    protected List<Chunk> doProcess(List<String> input, FlowContext context) throws StepExecuteException {
+    @SuppressWarnings("unchecked")
+    protected Map<String, Object> doProcess(Map<String, Object> input) throws StepExecuteException {
+        List<String> texts = (List<String>) input.get(TEXTS_KEY);
         List<Chunk> result = new ArrayList<>();
-        for (String text : input) {
+        for (String text : texts) {
             result.addAll(split(text));
         }
-        return mergeOverlap(result);
+        return Collections.singletonMap(CHUNKS_KEY, mergeOverlap(result));
     }
 
     private List<Chunk> split(String text) {
@@ -122,8 +131,8 @@ public class RecursiveCharacterChunkingStep extends ChunkingStep {
         private final int chunkSize;
         private int overlap = 0;
         private List<String> separators = DEFAULT_SEPARATORS;
-        private InputResolver<List<String>> inputResolver = new DefaultInputResolver.ByKeyResolver<>("texts", List.class, "recursive-chunking");
-        private OutputResolver<List<Chunk>> outputResolver = new DefaultOutputResolver<>("chunks");
+        private InputResolver inputResolver = DefaultInputResolver.of("recursive-chunking", TEXTS_KEY);
+        private OutputResolver outputResolver = DefaultOutputResolver.identity();
 
         private Builder(int chunkSize) {
             if (chunkSize <= 0) {
@@ -145,12 +154,12 @@ public class RecursiveCharacterChunkingStep extends ChunkingStep {
             return this;
         }
 
-        public Builder inputResolver(InputResolver<List<String>> inputResolver) {
+        public Builder inputResolver(InputResolver inputResolver) {
             this.inputResolver = inputResolver;
             return this;
         }
 
-        public Builder outputResolver(OutputResolver<List<Chunk>> outputResolver) {
+        public Builder outputResolver(OutputResolver outputResolver) {
             this.outputResolver = outputResolver;
             return this;
         }

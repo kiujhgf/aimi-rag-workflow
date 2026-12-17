@@ -2,44 +2,44 @@ package io.github.aimi.rag.workflow.core.step;
 
 import io.github.aimi.rag.workflow.core.exception.ResolveInputException;
 import io.github.aimi.rag.workflow.core.exception.StepExecuteException;
+import io.github.aimi.rag.workflow.core.model.FlowCategory;
 import io.github.aimi.rag.workflow.core.model.FlowContext;
 import io.github.aimi.rag.workflow.core.model.FlowContextKeys;
-import io.github.aimi.rag.workflow.core.model.FlowCategory;
 import io.github.aimi.rag.workflow.core.model.StepStatus;
 import io.github.aimi.rag.workflow.core.resolver.DefaultInputResolver;
 import io.github.aimi.rag.workflow.core.resolver.DefaultOutputResolver;
 import io.github.aimi.rag.workflow.core.resolver.InputResolver;
 import io.github.aimi.rag.workflow.core.resolver.OutputResolver;
 
-public abstract class AbstractStep<I, O> implements Step<I, O> {
+import java.util.Map;
 
-    protected InputResolver<I> inputResolver;
-    protected OutputResolver<O> outputResolver;
+/**
+ * 以统一 {@code Map<String, Object>} 契约实现的步骤基类。
+ *
+ * <p>输入由 {@link InputResolver} 从 context 复制为独立 Map，输出由 {@link OutputResolver}
+ * 写回 context；子类 {@link #doProcess(Map)} 不直接接触 {@link FlowContext}。</p>
+ */
+public abstract class AbstractStep implements Step<Map<String, Object>, Map<String, Object>> {
+
+    protected InputResolver inputResolver;
+    protected OutputResolver outputResolver;
     protected StepStatus status = StepStatus.FINISHED;
 
     protected int retryTimes = 1;
     protected Class<? extends Throwable>[] retryableExceptions = new Class[]{Exception.class};
 
     protected AbstractStep() {
-        this.inputResolver = new DefaultInputResolver<>(getInputType(), getName());
-        this.outputResolver = new DefaultOutputResolver<>(getName());
+        this.inputResolver = DefaultInputResolver.empty(getName());
+        this.outputResolver = DefaultOutputResolver.identity();
     }
 
-    protected AbstractStep(InputResolver<I> inputResolver) {
+    protected AbstractStep(InputResolver inputResolver) {
         this.inputResolver = inputResolver;
-        this.outputResolver = new DefaultOutputResolver<>(getName());
+        this.outputResolver = DefaultOutputResolver.identity();
     }
 
-    protected AbstractStep(InputResolver<I> inputResolver, OutputResolver<O> outputResolver) {
+    protected AbstractStep(InputResolver inputResolver, OutputResolver outputResolver) {
         this.inputResolver = inputResolver;
-        this.outputResolver = outputResolver;
-    }
-
-    protected void setInputResolver(InputResolver<I> inputResolver) {
-        this.inputResolver = inputResolver;
-    }
-
-    protected void setOutputResolver(OutputResolver<O> outputResolver) {
         this.outputResolver = outputResolver;
     }
 
@@ -49,8 +49,13 @@ public abstract class AbstractStep<I, O> implements Step<I, O> {
     }
 
     @Override
-    public I resolveInput(FlowContext context) throws ResolveInputException {
-        return inputResolver.resolve(context);
+    public Map<String, Object> resolveInput(FlowContext context) throws ResolveInputException {
+        return inputResolver.resolve(context.getAll());
+    }
+
+    @Override
+    public void resolveOutput(Map<String, Object> output, FlowContext context) {
+        outputResolver.resolve(output, context);
     }
 
     @Override
@@ -61,9 +66,11 @@ public abstract class AbstractStep<I, O> implements Step<I, O> {
 
         while (attempts < retryTimes) {
             try {
-                I input = resolveInput(context);
-                O output = doProcess(input, context);
-                writeOutput(output, context);
+                Map<String, Object> contextMap = context.getAll();
+                inputResolver.validate(contextMap);
+                Map<String, Object> input = inputResolver.resolve(contextMap);
+                Map<String, Object> output = doProcess(input);
+                resolveOutput(output, context);
                 this.status = StepStatus.FINISHED;
                 return this.status;
             } catch (Exception e) {
@@ -89,11 +96,10 @@ public abstract class AbstractStep<I, O> implements Step<I, O> {
         return false;
     }
 
-    protected abstract O doProcess(I input, FlowContext context) throws StepExecuteException;
-
-    protected void writeOutput(O output, FlowContext context) {
-        outputResolver.resolve(output, context);
-    }
+    /**
+     * 具体业务逻辑：输入来自 {@link InputResolver}，返回的 Map 交由 {@link OutputResolver} 写回 context。
+     */
+    protected abstract Map<String, Object> doProcess(Map<String, Object> input) throws StepExecuteException;
 
     @Override
     public StepStatus getStatus() {

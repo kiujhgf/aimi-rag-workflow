@@ -9,16 +9,17 @@ import io.github.aimi.rag.workflow.ingest.model.*;
 import io.github.aimi.rag.workflow.es.converter.DefaultStorageItemConverter;
 import io.github.aimi.rag.workflow.ingest.step.chunking.FixedSizeChunkingStep;
 import io.github.aimi.rag.workflow.ingest.step.chunking.RecursiveCharacterChunkingStep;
-import io.github.aimi.rag.workflow.ingest.step.embedding.IngestEmbeddingStep;
+import io.github.aimi.rag.workflow.ingest.step.embedding.AbstractIngestEmbeddingStep;
 import io.github.aimi.rag.workflow.ingest.step.embedding.resolver.ChunkEmbeddingOutputResolver;
 import io.github.aimi.rag.workflow.ingest.step.embedding.resolver.ChunkTextInputResolver;
 import io.github.aimi.rag.workflow.ingest.step.input.StringInputStep;
-import io.github.aimi.rag.workflow.ingest.step.storage.StorageStep;
+import io.github.aimi.rag.workflow.ingest.step.storage.AbstractStorageStep;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.util.*;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -91,51 +92,38 @@ class ConverterAndFlowTest {
     @DisplayName("FlowBuilder.build()")
     class FlowBuilderTests {
 
-        static StorageStep<Chunk> textStorage() {
-            return new StorageStep<>(new DefaultInputResolver.ByKeyResolver<>("chunks", List.class, "text-storage")) {
+        static AbstractStorageStep storageStep(String name, String inputKey, Function<List<?>, StorageResult> mapper) {
+            return new AbstractStorageStep(DefaultInputResolver.of(name, inputKey)) {
                 @Override
-                public String getName() { return "text-storage"; }
+                public String getName() { return name; }
 
                 @Override
-                protected StorageResult doProcess(List<Chunk> input, FlowContext context) {
-                    return new StorageResult(input.size());
-                }
-
-                @Override
-                protected void writeOutput(StorageResult output, FlowContext context) {
-                    context.set("storage_result", output);
+                protected Map<String, Object> doProcess(Map<String, Object> input) {
+                    List<?> items = (List<?>) input.get(inputKey);
+                    return Collections.singletonMap(STORAGE_RESULT_KEY, mapper.apply(items));
                 }
             };
         }
 
-        static StorageStep<Embedding> vectorStorage() {
-            return new StorageStep<>(new DefaultInputResolver.ByKeyResolver<>("embeddings", List.class, "vector-storage")) {
-                @Override
-                public String getName() { return "vector-storage"; }
-
-                @Override
-                protected StorageResult doProcess(List<Embedding> input, FlowContext context) {
-                    return new StorageResult(input.size());
-                }
-
-                @Override
-                protected void writeOutput(StorageResult output, FlowContext context) {
-                    context.set("storage_result", output);
-                }
-            };
+        static AbstractStorageStep textStorage() {
+            return storageStep("text-storage", "chunks", items -> new StorageResult(items.size()));
         }
 
-        static IngestEmbeddingStep embedding() {
-            return new IngestEmbeddingStep(
+        static AbstractStorageStep vectorStorage() {
+            return storageStep("vector-storage", "embeddings", items -> new StorageResult(items.size()));
+        }
+
+        static AbstractIngestEmbeddingStep embedding() {
+            return new AbstractIngestEmbeddingStep(
                     new ChunkTextInputResolver("chunks"),
                     new ChunkEmbeddingOutputResolver("chunks", "embeddings")) {
                 @Override
                 public String getName() { return "test-embedding"; }
 
                 @Override
-                protected List<float[]> doProcess(List<String> input, FlowContext context) {
+                protected List<float[]> embed(List<String> texts) {
                     List<float[]> result = new ArrayList<>();
-                    for (String text : input) {
+                    for (int i = 0; i < texts.size(); i++) {
                         result.add(new float[]{1.0f});
                     }
                     return result;
@@ -147,9 +135,11 @@ class ConverterAndFlowTest {
         @DisplayName("TC-FLOW-001: Flow text path builds")
         void textPathBuilds() {
             Flow flow = FlowBuilder.create()
+                    .start()
                     .step(StringInputStep.builder().build())
                     .step(FixedSizeChunkingStep.builder(500).overlap(0).build())
                     .step(textStorage())
+                    .end()
                     .build();
 
             assertThat(flow).isNotNull();
@@ -159,10 +149,12 @@ class ConverterAndFlowTest {
         @DisplayName("TC-FLOW-002: Flow vector path builds")
         void vectorPathBuilds() {
             Flow flow = FlowBuilder.create()
+                    .start()
                     .step(StringInputStep.builder().build())
                     .step(RecursiveCharacterChunkingStep.builder(500).overlap(0).build())
                     .step(embedding())
                     .step(vectorStorage())
+                    .end()
                     .build();
 
             assertThat(flow).isNotNull();
@@ -172,9 +164,11 @@ class ConverterAndFlowTest {
         @DisplayName("TC-FLOW-003: text path execute returns IngestResult with success=true")
         void textPathExecuteReturnsIngestResult() {
             Flow flow = FlowBuilder.create()
+                    .start()
                     .step(StringInputStep.builder().build())
                     .step(FixedSizeChunkingStep.builder(500).overlap(0).build())
                     .step(textStorage())
+                    .end()
                     .build();
 
             FlowContext context = FlowContext.create();
@@ -197,42 +191,20 @@ class ConverterAndFlowTest {
                 return input.size() > 0 ? "HAS_DATA" : "NO_DATA";
             };
 
-            StorageStep<Chunk> trueStorage = new StorageStep<>(new DefaultInputResolver.ByKeyResolver<>("chunks", List.class, "true-storage")) {
-                @Override
-                public String getName() { return "true-storage"; }
-
-                @Override
-                protected StorageResult doProcess(List<Chunk> input, FlowContext context) {
-                    return new StorageResult(input.size());
-                }
-
-                @Override
-                protected void writeOutput(StorageResult output, FlowContext context) {
-                    context.set("storage_result", output);
-                }
-            };
-
-            StorageStep<Chunk> falseStorage = new StorageStep<>(new DefaultInputResolver.ByKeyResolver<>("chunks", List.class, "false-storage")) {
-                @Override
-                public String getName() { return "false-storage"; }
-
-                @Override
-                protected StorageResult doProcess(List<Chunk> input, FlowContext context) {
-                    return new StorageResult(0);
-                }
-
-                @Override
-                protected void writeOutput(StorageResult output, FlowContext context) {
-                    context.set("storage_result", output);
-                }
-            };
+            AbstractStorageStep trueStorage = storageStep("true-storage", "chunks",
+                    items -> new StorageResult(items.size()));
+            AbstractStorageStep falseStorage = storageStep("false-storage", "chunks",
+                    items -> new StorageResult(0));
 
             Flow flow = FlowBuilder.create()
+                    .start()
                     .step(StringInputStep.builder().build())
                     .step(FixedSizeChunkingStep.builder(500).overlap(0).build())
                     .decider(decider, "data-checker")
                     .on("HAS_DATA").to(trueStorage)
                     .on("NO_DATA").to(falseStorage)
+                    .endBranch()
+                    .end()
                     .build();
 
             FlowContext context = FlowContext.create();
@@ -255,42 +227,20 @@ class ConverterAndFlowTest {
                 return input.size() > 0 ? "HAS_DATA" : "NO_DATA";
             };
 
-            StorageStep<Chunk> trueStorage = new StorageStep<>(new DefaultInputResolver.ByKeyResolver<>("chunks", List.class, "true-storage")) {
-                @Override
-                public String getName() { return "true-storage"; }
-
-                @Override
-                protected StorageResult doProcess(List<Chunk> input, FlowContext context) {
-                    return new StorageResult(input.size());
-                }
-
-                @Override
-                protected void writeOutput(StorageResult output, FlowContext context) {
-                    context.set("storage_result", output);
-                }
-            };
-
-            StorageStep<Chunk> falseStorage = new StorageStep<>(new DefaultInputResolver.ByKeyResolver<>("chunks", List.class, "false-storage")) {
-                @Override
-                public String getName() { return "false-storage"; }
-
-                @Override
-                protected StorageResult doProcess(List<Chunk> input, FlowContext context) {
-                    return new StorageResult(0);
-                }
-
-                @Override
-                protected void writeOutput(StorageResult output, FlowContext context) {
-                    context.set("storage_result", output);
-                }
-            };
+            AbstractStorageStep trueStorage = storageStep("true-storage", "chunks",
+                    items -> new StorageResult(items.size()));
+            AbstractStorageStep falseStorage = storageStep("false-storage", "chunks",
+                    items -> new StorageResult(0));
 
             Flow flow = FlowBuilder.create()
+                    .start()
                     .step(StringInputStep.builder().build())
                     .step(FixedSizeChunkingStep.builder(500).overlap(0).build())
                     .decider(decider, "data-checker")
                     .on("HAS_DATA").to(trueStorage)
                     .on("NO_DATA").to(falseStorage)
+                    .endBranch()
+                    .end()
                     .build();
 
             FlowContext context = FlowContext.create();
@@ -308,20 +258,19 @@ class ConverterAndFlowTest {
         @Test
         @DisplayName("TC-FLOW-006: repeat loop with loop()/endLoop() - executes 3 times")
         void repeatLoopWithDeciderExecutes3Times() {
-            StorageStep<Chunk> countingStep = new StorageStep<>(new DefaultInputResolver.ByKeyResolver<>("chunks", List.class, "counting-step")) {
+            AbstractStorageStep countingStep = new AbstractStorageStep(
+                    DefaultInputResolver.builder("counting-step").param("chunks").param("loop_count").build()) {
                 @Override
                 public String getName() { return "counting-step"; }
 
                 @Override
-                protected StorageResult doProcess(List<Chunk> input, FlowContext context) {
-                    Integer count = context.get("loop_count", 0);
-                    context.set("loop_count", count + 1);
-                    return new StorageResult(input.size());
-                }
-
-                @Override
-                protected void writeOutput(StorageResult output, FlowContext context) {
-                    context.set("storage_result", output);
+                protected Map<String, Object> doProcess(Map<String, Object> input) {
+                    Integer count = (Integer) input.get("loop_count");
+                    int next = (count == null ? 0 : count) + 1;
+                    Map<String, Object> output = new HashMap<>();
+                    output.put(STORAGE_RESULT_KEY, new StorageResult(((List<?>) input.get("chunks")).size()));
+                    output.put("loop_count", next);
+                    return output;
                 }
             };
 
@@ -330,28 +279,18 @@ class ConverterAndFlowTest {
                 return count < 3 ? "CONTINUE" : "EXIT";
             };
 
-            StorageStep<Chunk> finalStorage = new StorageStep<>(new DefaultInputResolver.ByKeyResolver<>("chunks", List.class, "final-storage")) {
-                @Override
-                public String getName() { return "final-storage"; }
-
-                @Override
-                protected StorageResult doProcess(List<Chunk> input, FlowContext context) {
-                    return new StorageResult(99);
-                }
-
-                @Override
-                protected void writeOutput(StorageResult output, FlowContext context) {
-                    context.set("storage_result", output);
-                }
-            };
+            AbstractStorageStep finalStorage = storageStep("final-storage", "chunks",
+                    items -> new StorageResult(99));
 
             Flow flow = FlowBuilder.create()
+                    .start()
                     .step(StringInputStep.builder().build())
                     .step(FixedSizeChunkingStep.builder(500).overlap(0).build())
                     .loop(loopDecider)
                     .step(countingStep)
                     .endLoop()
                     .step(finalStorage)
+                    .end()
                     .build();
 
             FlowContext context = FlowContext.create();

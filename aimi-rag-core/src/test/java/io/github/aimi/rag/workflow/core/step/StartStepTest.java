@@ -31,9 +31,4 @@ class StartStepTest {
         assertEquals(StepStatus.FINISHED, result);
         assertEquals(StepStatus.FINISHED, StartStep.INSTANCE.getStatus());
     }
-
-    @Test
-    void shouldReturnVoidInputType() {
-        assertEquals(Void.class, StartStep.INSTANCE.getInputType());
-    }
 }

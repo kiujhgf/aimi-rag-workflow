@@ -10,6 +10,12 @@ public class FlowEdge {
      */
     public static final String ERROR = "ERROR";
 
+    /**
+     * Reserved status for loop back-edges created by loop()/endLoop().
+     * Loop edges are only followed when the decider returns this status.
+     */
+    public static final String LOOP = "LOOP";
+
     private final String status;
 
     public FlowEdge() {

@@ -1,7 +1,7 @@
 package io.github.aimi.rag.workflow.ingest.model;
 
 /**
- * Result returned by a StorageStep after persisting data.
+ * Result returned by an AbstractStorageStep after persisting data.
  */
 public class StorageResult {
 

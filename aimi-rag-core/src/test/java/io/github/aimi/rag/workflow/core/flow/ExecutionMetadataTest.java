@@ -8,6 +8,8 @@ import io.github.aimi.rag.workflow.core.model.StepType;
 import io.github.aimi.rag.workflow.core.step.AbstractStep;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class ExecutionMetadataTest {
@@ -62,13 +64,13 @@ class ExecutionMetadataTest {
     }
 
     /** A step that records the {@code __current_step} value observed while it runs. */
-    static class CurrentStepCapturingStep extends AbstractStep<Void, Void> {
+    static class CurrentStepCapturingStep extends AbstractStep {
 
         private final String stepName;
         private String capturedCurrentStep;
 
         CurrentStepCapturingStep(String stepName) {
-            super(ctx -> null);
+            super(TestSteps.copyAllResolver());
             this.stepName = stepName;
         }
 
@@ -88,23 +90,9 @@ class ExecutionMetadataTest {
         }
 
         @Override
-        public Class<Void> getInputType() {
-            return Void.class;
-        }
-
-        @Override
-        public Void resolveInput(FlowContext context) {
-            return null;
-        }
-
-        @Override
-        protected Void doProcess(Void input, FlowContext context) {
-            capturedCurrentStep = context.get(FlowContextKeys.CURRENT_STEP, String.class);
-            return null;
-        }
-
-        @Override
-        protected void writeOutput(Void output, FlowContext context) {
+        protected Map<String, Object> doProcess(Map<String, Object> input) {
+            capturedCurrentStep = (String) input.get(FlowContextKeys.CURRENT_STEP);
+            return Map.of();
         }
 
         String getCapturedCurrentStep() {

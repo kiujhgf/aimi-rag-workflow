@@ -43,6 +43,8 @@ class FlowExecutionTest {
                 .decider(decider, "route")
                 .on("A").to(branchA)
                 .on("B").to(branchB)
+                .endBranch()
+                .end()
                 .build();
 
         FlowContext context = flow.execute(FlowContext.create());
@@ -63,6 +65,8 @@ class FlowExecutionTest {
                 .decider(decider, "route")
                 .on("A").to(branchA)
                 .on("B").to(branchB)
+                .endBranch()
+                .end()
                 .build();
 
         FlowContext context = flow.execute(FlowContext.create());
@@ -83,7 +87,8 @@ class FlowExecutionTest {
                 .decider(decider, "route")
                 .on("A").to(matched)
                 .on("*").to(fallback)
-                .from(fallback)
+                .endBranch()
+                .end()
                 .build();
 
         FlowContext context = flow.execute(FlowContext.create());
@@ -225,14 +230,14 @@ class FlowExecutionTest {
 
     @Test
     void shouldExecuteEmptyFlow() {
-        Flow flow = FlowBuilder.create().build();
+        Flow flow = FlowBuilder.create().start().end().build();
         FlowContext context = flow.execute(FlowContext.create());
         assertNotNull(context);
     }
 
     @Test
     void shouldCreateContextWhenNull() {
-        Flow flow = FlowBuilder.create().build();
+        Flow flow = FlowBuilder.create().start().end().build();
         FlowContext context = flow.execute(null);
         assertNotNull(context);
     }

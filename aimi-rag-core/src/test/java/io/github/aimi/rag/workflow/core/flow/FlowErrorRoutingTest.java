@@ -77,6 +77,7 @@ class FlowErrorRoutingTest {
                 .start()
                 .step(failing).onFailureToEnd()
                 .step(after)
+                .end()
                 .build();
 
         FlowContext context = flow.execute(FlowContext.create());

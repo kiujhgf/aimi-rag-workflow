@@ -2,7 +2,6 @@ package io.github.aimi.rag.workflow.mineru.step;
 
 import io.github.aimi.rag.workflow.core.exception.StepExecuteException;
 import io.github.aimi.rag.workflow.core.model.FlowCategory;
-import io.github.aimi.rag.workflow.core.model.FlowContext;
 import io.github.aimi.rag.workflow.core.model.StepType;
 import io.github.aimi.rag.workflow.core.resolver.DefaultInputResolver;
 import io.github.aimi.rag.workflow.core.resolver.DefaultOutputResolver;
@@ -16,7 +15,9 @@ import io.github.aimi.rag.workflow.mineru.resolver.MarkdownResponseParser;
 import io.github.aimi.rag.workflow.mineru.resolver.MineruParseException;
 import io.github.aimi.rag.workflow.mineru.resolver.MineruResponseParser;
 
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 /**
  * MinerU 文档解析 Step：上传 {@link SourceFile} 列表，调用 MinerU 同步接口，
@@ -24,7 +25,7 @@ import java.util.List;
  *
  * <p>不绑定 ingest 流程，可通过 {@link Builder#category(FlowCategory)} 复用于 query 等任意流程。</p>
  */
-public class MineruParseStep extends AbstractStep<List<SourceFile>, List<String>> {
+public class MineruParseStep extends AbstractStep {
 
     public static final String STEP_NAME = "mineru-parse";
     public static final String DEFAULT_INPUT_KEY = "sourceFiles";
@@ -37,8 +38,8 @@ public class MineruParseStep extends AbstractStep<List<SourceFile>, List<String>
     private MineruParseStep(MineruClient client,
                             MineruResponseParser responseParser,
                             FlowCategory category,
-                            InputResolver<List<SourceFile>> inputResolver,
-                            OutputResolver<List<String>> outputResolver) {
+                            InputResolver inputResolver,
+                            OutputResolver outputResolver) {
         super(inputResolver, outputResolver);
         this.client = client;
         this.responseParser = responseParser;
@@ -76,15 +77,12 @@ public class MineruParseStep extends AbstractStep<List<SourceFile>, List<String>
 
     @Override
     @SuppressWarnings("unchecked")
-    public Class<List<SourceFile>> getInputType() {
-        return (Class<List<SourceFile>>) (Class<?>) List.class;
-    }
-
-    @Override
-    protected List<String> doProcess(List<SourceFile> input, FlowContext context) throws StepExecuteException {
+    protected Map<String, Object> doProcess(Map<String, Object> input) throws StepExecuteException {
+        List<SourceFile> sourceFiles = (List<SourceFile>) input.get(DEFAULT_INPUT_KEY);
         try {
-            String responseBody = client.parse(input);
-            return responseParser.parse(responseBody, input);
+            String responseBody = client.parse(sourceFiles);
+            return Collections.singletonMap(DEFAULT_OUTPUT_KEY,
+                    responseParser.parse(responseBody, sourceFiles));
         } catch (MineruClientException | MineruParseException e) {
             throw new StepExecuteException(STEP_NAME, e);
         }
@@ -104,9 +102,8 @@ public class MineruParseStep extends AbstractStep<List<SourceFile>, List<String>
         private final MineruClient client;
         private MineruResponseParser responseParser = new MarkdownResponseParser();
         private FlowCategory category;
-        private InputResolver<List<SourceFile>> inputResolver = new DefaultInputResolver.ByKeyResolver<>(
-                DEFAULT_INPUT_KEY, List.class, STEP_NAME);
-        private OutputResolver<List<String>> outputResolver = new DefaultOutputResolver<>(DEFAULT_OUTPUT_KEY);
+        private InputResolver inputResolver = DefaultInputResolver.of(STEP_NAME, DEFAULT_INPUT_KEY);
+        private OutputResolver outputResolver = DefaultOutputResolver.identity();
 
         private Builder(MineruClient client) {
             if (client == null) throw new IllegalArgumentException("MineruClient must not be null");
@@ -123,12 +120,12 @@ public class MineruParseStep extends AbstractStep<List<SourceFile>, List<String>
             return this;
         }
 
-        public Builder inputResolver(InputResolver<List<SourceFile>> inputResolver) {
+        public Builder inputResolver(InputResolver inputResolver) {
             this.inputResolver = inputResolver;
             return this;
         }
 
-        public Builder outputResolver(OutputResolver<List<String>> outputResolver) {
+        public Builder outputResolver(OutputResolver outputResolver) {
             this.outputResolver = outputResolver;
             return this;
         }
@@ -155,8 +152,8 @@ public class MineruParseStep extends AbstractStep<List<SourceFile>, List<String>
         private int readTimeout;
         private MineruResponseParser responseParser;
         private FlowCategory category;
-        private InputResolver<List<SourceFile>> inputResolver;
-        private OutputResolver<List<String>> outputResolver;
+        private InputResolver inputResolver;
+        private OutputResolver outputResolver;
 
         private ConfigurableBuilder() {}
 
@@ -230,12 +227,12 @@ public class MineruParseStep extends AbstractStep<List<SourceFile>, List<String>
             return this;
         }
 
-        public ConfigurableBuilder inputResolver(InputResolver<List<SourceFile>> inputResolver) {
+        public ConfigurableBuilder inputResolver(InputResolver inputResolver) {
             this.inputResolver = inputResolver;
             return this;
         }
 
-        public ConfigurableBuilder outputResolver(OutputResolver<List<String>> outputResolver) {
+        public ConfigurableBuilder outputResolver(OutputResolver outputResolver) {
             this.outputResolver = outputResolver;
             return this;
         }
@@ -260,10 +257,10 @@ public class MineruParseStep extends AbstractStep<List<SourceFile>, List<String>
 
             MineruClient client = clientBuilder.build();
             MineruResponseParser parser = responseParser != null ? responseParser : new MarkdownResponseParser();
-            InputResolver<List<SourceFile>> input = inputResolver != null ? inputResolver
-                    : new DefaultInputResolver.ByKeyResolver<>(DEFAULT_INPUT_KEY, List.class, STEP_NAME);
-            OutputResolver<List<String>> output = outputResolver != null ? outputResolver
-                    : new DefaultOutputResolver<>(DEFAULT_OUTPUT_KEY);
+            InputResolver input = inputResolver != null ? inputResolver
+                    : DefaultInputResolver.of(STEP_NAME, DEFAULT_INPUT_KEY);
+            OutputResolver output = outputResolver != null ? outputResolver
+                    : DefaultOutputResolver.identity();
 
             return new MineruParseStep(client, parser, category, input, output);
         }

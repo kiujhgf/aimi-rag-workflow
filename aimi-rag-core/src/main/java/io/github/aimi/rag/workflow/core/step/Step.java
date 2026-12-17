@@ -17,7 +17,7 @@ public interface Step<I, O> {
 
     I resolveInput(FlowContext context) throws ResolveInputException;
 
-    Class<I> getInputType();
+    void resolveOutput(O output, FlowContext context);
 
     StepStatus process(FlowContext context) throws StepExecuteException;
 

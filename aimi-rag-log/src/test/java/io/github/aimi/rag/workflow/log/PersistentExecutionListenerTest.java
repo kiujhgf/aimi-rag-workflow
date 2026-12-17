@@ -92,13 +92,13 @@ class PersistentExecutionListenerTest {
         return FlowBuilder.create().start().step(step).end().build();
     }
 
-    static class TestStep extends AbstractStep<Void, Void> {
+    static class TestStep extends AbstractStep {
 
         private final String name;
         private final boolean fail;
 
         TestStep(String name, boolean fail) {
-            super(context -> null);
+            super();
             this.name = name;
             this.fail = fail;
         }
@@ -119,25 +119,11 @@ class PersistentExecutionListenerTest {
         }
 
         @Override
-        public Class<Void> getInputType() {
-            return Void.class;
-        }
-
-        @Override
-        public Void resolveInput(FlowContext context) {
-            return null;
-        }
-
-        @Override
-        protected Void doProcess(Void input, FlowContext context) {
+        protected java.util.Map<String, Object> doProcess(java.util.Map<String, Object> input) {
             if (fail) {
                 throw new IllegalStateException("boom");
             }
-            return null;
-        }
-
-        @Override
-        protected void writeOutput(Void output, FlowContext context) {
+            return java.util.Map.of();
         }
     }
 }

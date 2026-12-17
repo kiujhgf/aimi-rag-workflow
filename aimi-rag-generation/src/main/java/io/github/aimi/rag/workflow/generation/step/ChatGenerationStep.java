@@ -1,41 +1,25 @@
 package io.github.aimi.rag.workflow.generation.step;
 
 import io.github.aimi.rag.workflow.core.exception.StepExecuteException;
-import io.github.aimi.rag.workflow.core.model.FlowCategory;
-import io.github.aimi.rag.workflow.core.model.FlowContext;
-import io.github.aimi.rag.workflow.core.model.FlowContextKeys;
-import io.github.aimi.rag.workflow.core.model.StepType;
-import io.github.aimi.rag.workflow.core.resolver.DefaultInputResolver;
 import io.github.aimi.rag.workflow.core.resolver.DefaultOutputResolver;
 import io.github.aimi.rag.workflow.core.resolver.InputResolver;
 import io.github.aimi.rag.workflow.core.resolver.OutputResolver;
-import io.github.aimi.rag.workflow.core.step.AbstractStep;
-import io.github.aimi.rag.workflow.generation.advisor.ChatHistoryRecordingAdvisor;
+import io.github.aimi.rag.workflow.generation.memory.ChatMemoryFactory;
 import io.github.aimi.rag.workflow.generation.memory.ChatMemoryMode;
-import io.github.aimi.rag.workflow.generation.memory.CompressingChatMemory;
-import io.github.aimi.rag.workflow.generation.memory.TokenCountEstimator;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
 import org.springframework.ai.chat.client.advisor.api.Advisor;
 import org.springframework.ai.chat.memory.ChatMemory;
-import org.springframework.ai.chat.memory.InMemoryChatMemoryRepository;
-import org.springframework.ai.chat.memory.MessageWindowChatMemory;
 import org.springframework.ai.chat.model.ChatModel;
-import org.springframework.ai.openai.OpenAiChatModel;
-import org.springframework.ai.openai.OpenAiChatOptions;
-import org.springframework.ai.openai.api.OpenAiApi;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.UUID;
+import java.util.Collections;
+import java.util.Map;
 
 /**
  * Provider-agnostic chat generation step.
  *
- * <p>输入语义为「会话 id」：{@link #getInputType()} 为 {@code String}，默认从上下文
- * {@code conversation_id} 读取（可为空，空则用构建期 UUID 兜底）。本轮消息由
- * {@code systemPrompt}/{@code userPrompt} 组装（支持 {@code {key}} 占位符从
- * {@link FlowContext} 取值）。</p>
+ * <p>输入 Map 为 context 全量副本：{@code conversation_id} 读取会话 id（可为空，
+ * 空则用构建期 UUID 兜底），prompt 中的 {@code {key}} 占位符也从输入 Map 取值。</p>
  *
  * <p>记忆/历史策略通过 {@link Builder#memoryMode(ChatMemoryMode)} 选择，屏蔽底层
  * advisor 细节：{@link ChatMemoryMode#WINDOW}（仅窗口工作记忆）、
@@ -43,34 +27,28 @@ import java.util.UUID;
  * {@link ChatMemoryMode#ALL}（窗口记忆 + 全量历史留痕）。</p>
  *
  * <p>流式输出：通过 builder 配置 {@link Builder#streaming(boolean)} 后，本 Step 不再调用模型，
- * 而是把 {@code stream().content()} 返回的冷 {@code Flux<String>} 写入上下文 key
- * {@link #STREAM_KEY}，由下游节点自行订阅处理；该模式下不写默认的 {@code answer}。</p>
+ * 而是把 {@code stream().content()} 返回的冷 {@code Flux<String>} 作为输出 Map 的
+ * {@link #STREAM_KEY} 键返回，由 outputResolver 写回上下文，下游节点自行订阅处理；
+ * 该模式下不写默认的 {@code answer}。</p>
  *
  * <p>需要结构化（DTO / JSON schema）输出时，使用 {@link StructuredChatGenerationStep}。</p>
  */
-public class ChatGenerationStep extends AbstractStep<String, String> {
+public class ChatGenerationStep extends AbstractChatGenerationStep {
 
     private static final String STEP_NAME = "chat-generation";
 
     /** 默认从上下文读取 conversationId 的 key。 */
     public static final String DEFAULT_CONVERSATION_ID_KEY = "conversation_id";
 
+    /** 非流式模式下输出 Map 的 answer key。 */
+    public static final String ANSWER_KEY = "answer";
+
     /** 流式模式下写入上下文的 key。 */
     public static final String STREAM_KEY = "stream";
 
-    private static final int DEFAULT_MAX_MESSAGES = 20;
-    private static final int DEFAULT_MAX_TOKENS = 8000;
-    private static final int DEFAULT_KEEP_RECENT_MESSAGES = 10;
-
-    private final ChatClient chatClient;
-    private final String systemPrompt;
-    private final String userPrompt;
     private final boolean streaming;
-    private final ChatMemory chatMemory;
-    private final String defaultConversationId;
-    private final Advisor historyAdvisor;
-    private final String model;
     private final MessageChatMemoryAdvisor memoryAdvisor;
+    private final String conversationIdKey;
 
     private ChatGenerationStep(ChatClient chatClient,
                                String systemPrompt,
@@ -79,18 +57,13 @@ public class ChatGenerationStep extends AbstractStep<String, String> {
                                ChatMemory chatMemory,
                                Advisor historyAdvisor,
                                String model,
-                               InputResolver<String> inputResolver,
-                               OutputResolver<String> outputResolver) {
-        super(inputResolver, outputResolver);
-        this.chatClient = chatClient;
-        this.systemPrompt = systemPrompt;
-        this.userPrompt = userPrompt;
+                               InputResolver inputResolver,
+                               OutputResolver outputResolver,
+                               String conversationIdKey) {
+        super(chatClient, systemPrompt, userPrompt, chatMemory, historyAdvisor, model, inputResolver, outputResolver);
         this.streaming = streaming;
-        this.chatMemory = chatMemory;
-        this.defaultConversationId = UUID.randomUUID().toString();
-        this.historyAdvisor = historyAdvisor;
-        this.model = model;
-        this.memoryAdvisor = MessageChatMemoryAdvisor.builder(chatMemory).build();
+        this.memoryAdvisor = buildMemoryAdvisor();
+        this.conversationIdKey = conversationIdKey;
     }
 
     public static Builder builder(ChatClient chatClient) {
@@ -107,34 +80,17 @@ public class ChatGenerationStep extends AbstractStep<String, String> {
     }
 
     @Override
-    public StepType getType() {
-        return StepType.GENERATION;
-    }
-
-    @Override
-    public FlowCategory getCategory() {
-        return FlowCategory.QUERY;
-    }
-
-    @Override
-    public Class<String> getInputType() {
-        return String.class;
-    }
-
-    @Override
-    protected String doProcess(String conversationId, FlowContext context) throws StepExecuteException {
-        String resolvedConversationId = (conversationId == null || conversationId.isBlank())
-                ? defaultConversationId
-                : conversationId;
-        String system = ChatMessageAssembler.applyPlaceholders(systemPrompt, context);
-        String user = ChatMessageAssembler.applyPlaceholders(userPrompt, context);
+    protected Map<String, Object> doProcess(Map<String, Object> context) throws StepExecuteException {
+        String resolvedConversationId = resolveConversationId(context, conversationIdKey);
+        String system = applyPlaceholders(systemPrompt, context);
+        String user = applyPlaceholders(userPrompt, context);
         if ((system == null || system.isBlank()) && (user == null || user.isBlank())) {
             throw new StepExecuteException(STEP_NAME,
                     "No messages: neither systemPrompt nor userPrompt is configured");
         }
 
         ChatClient.ChatClientRequestSpec spec = chatClient.prompt()
-                .advisors(a -> configureAdvisors(a, resolvedConversationId, context));
+                .advisors(a -> applyAdvisors(a, resolvedConversationId, context, memoryAdvisor));
         if (system != null && !system.isBlank()) {
             spec = spec.system(system);
         }
@@ -143,72 +99,10 @@ public class ChatGenerationStep extends AbstractStep<String, String> {
         }
 
         if (!streaming) {
-            return spec.call().content();
+            return Collections.singletonMap(ANSWER_KEY, spec.call().content());
         }
 
-        context.set(STREAM_KEY, spec.stream().content());
-        return null;
-    }
-
-    private void configureAdvisors(ChatClient.AdvisorSpec spec, String conversationId, FlowContext context) {
-        spec.param(ChatMemory.CONVERSATION_ID, conversationId);
-        String executionId = context.get(FlowContextKeys.EXECUTION_ID, String.class);
-        if (executionId != null) {
-            spec.param(ChatHistoryRecordingAdvisor.CONTEXT_KEY_EXECUTION_ID, executionId);
-        }
-        if (model != null) {
-            spec.param(ChatHistoryRecordingAdvisor.CONTEXT_KEY_MODEL, model);
-        }
-
-        List<Advisor> advisors = new ArrayList<>();
-        if (historyAdvisor != null) {
-            advisors.add(historyAdvisor);
-        }
-        advisors.add(memoryAdvisor);
-        spec.advisors(advisors);
-    }
-
-    @Override
-    protected void writeOutput(String output, FlowContext context) {
-        if (!streaming) {
-            super.writeOutput(output, context);
-        }
-    }
-
-    public String getSystemPrompt() {
-        return systemPrompt;
-    }
-
-    public String getUserPrompt() {
-        return userPrompt;
-    }
-
-    public ChatMemory getChatMemory() {
-        return chatMemory;
-    }
-
-    private static ChatMemory buildChatMemory(ChatMemoryMode mode, int maxMessages,
-                                              ChatModel summaryChatModel, int maxTokens,
-                                              int keepRecentMessages, String summaryPrompt) {
-        return switch (mode) {
-            case WINDOW, ALL -> MessageWindowChatMemory.builder()
-                    .chatMemoryRepository(new InMemoryChatMemoryRepository())
-                    .maxMessages(maxMessages)
-                    .build();
-            case COMPRESSING -> {
-                if (summaryChatModel == null) {
-                    throw new IllegalArgumentException("COMPRESSING 模式需要 summaryChatModel(...)");
-                }
-                yield CompressingChatMemory.builder()
-                        .repository(new InMemoryChatMemoryRepository())
-                        .chatModel(summaryChatModel)
-                        .tokenCountEstimator(TokenCountEstimator.defaultEstimator())
-                        .maxTokens(maxTokens)
-                        .keepRecentMessages(keepRecentMessages)
-                        .summaryPrompt(summaryPrompt)
-                        .build();
-            }
-        };
+        return Collections.singletonMap(STREAM_KEY, spec.stream().content());
     }
 
     public static class Builder {
@@ -217,14 +111,15 @@ public class ChatGenerationStep extends AbstractStep<String, String> {
         private String userPrompt;
         private boolean streaming;
         private ChatMemoryMode memoryMode = ChatMemoryMode.WINDOW;
-        private int maxMessages = DEFAULT_MAX_MESSAGES;
+        private int maxMessages = ChatMemoryFactory.DEFAULT_MAX_MESSAGES;
         private ChatModel summaryChatModel;
-        private int maxTokens = DEFAULT_MAX_TOKENS;
-        private int keepRecentMessages = DEFAULT_KEEP_RECENT_MESSAGES;
+        private int maxTokens = ChatMemoryFactory.DEFAULT_MAX_TOKENS;
+        private int keepRecentMessages = ChatMemoryFactory.DEFAULT_KEEP_RECENT_MESSAGES;
         private String summaryPrompt;
         private Advisor historyAdvisor;
-        private InputResolver<String> inputResolver = defaultInputResolver();
-        private OutputResolver<String> outputResolver = new DefaultOutputResolver<>("answer");
+        private InputResolver inputResolver;
+        private OutputResolver outputResolver = DefaultOutputResolver.identity();
+        private String conversationIdKey = DEFAULT_CONVERSATION_ID_KEY;
 
         private Builder(ChatClient chatClient) {
             this.chatClient = chatClient;
@@ -289,21 +184,30 @@ public class ChatGenerationStep extends AbstractStep<String, String> {
             return this;
         }
 
-        public Builder inputResolver(InputResolver<String> inputResolver) {
+        public Builder inputResolver(InputResolver inputResolver) {
             this.inputResolver = inputResolver;
             return this;
         }
 
-        public Builder outputResolver(OutputResolver<String> outputResolver) {
+        public Builder outputResolver(OutputResolver outputResolver) {
             this.outputResolver = outputResolver;
             return this;
         }
 
+        /** 设置从上下文读取会话 id 的 key（默认 {@link #DEFAULT_CONVERSATION_ID_KEY}）。 */
+        public Builder conversationIdKey(String conversationIdKey) {
+            this.conversationIdKey = conversationIdKey;
+            return this;
+        }
+
         public ChatGenerationStep build() {
-            ChatMemory chatMemory = buildChatMemory(memoryMode, maxMessages,
+            ChatMemory chatMemory = ChatMemoryFactory.build(memoryMode, maxMessages,
                     summaryChatModel, maxTokens, keepRecentMessages, summaryPrompt);
+            InputResolver resolved = inputResolver != null
+                    ? inputResolver
+                    : newPromptInputResolver(systemPrompt, userPrompt, conversationIdKey);
             return new ChatGenerationStep(chatClient, systemPrompt, userPrompt, streaming,
-                    chatMemory, historyAdvisor, null, inputResolver, outputResolver);
+                    chatMemory, historyAdvisor, null, resolved, outputResolver, conversationIdKey);
         }
     }
 
@@ -315,14 +219,15 @@ public class ChatGenerationStep extends AbstractStep<String, String> {
         private String userPrompt;
         private boolean streaming;
         private ChatMemoryMode memoryMode = ChatMemoryMode.WINDOW;
-        private int maxMessages = DEFAULT_MAX_MESSAGES;
+        private int maxMessages = ChatMemoryFactory.DEFAULT_MAX_MESSAGES;
         private ChatModel summaryChatModel;
-        private int maxTokens = DEFAULT_MAX_TOKENS;
-        private int keepRecentMessages = DEFAULT_KEEP_RECENT_MESSAGES;
+        private int maxTokens = ChatMemoryFactory.DEFAULT_MAX_TOKENS;
+        private int keepRecentMessages = ChatMemoryFactory.DEFAULT_KEEP_RECENT_MESSAGES;
         private String summaryPrompt;
         private Advisor historyAdvisor;
-        private InputResolver<String> inputResolver = defaultInputResolver();
-        private OutputResolver<String> outputResolver = new DefaultOutputResolver<>("answer");
+        private InputResolver inputResolver;
+        private OutputResolver outputResolver = DefaultOutputResolver.identity();
+        private String conversationIdKey = DEFAULT_CONVERSATION_ID_KEY;
 
         private ConfigurableBuilder() {}
 
@@ -391,40 +296,36 @@ public class ChatGenerationStep extends AbstractStep<String, String> {
             return this;
         }
 
-        public ConfigurableBuilder inputResolver(InputResolver<String> inputResolver) {
+        public ConfigurableBuilder inputResolver(InputResolver inputResolver) {
             this.inputResolver = inputResolver;
             return this;
         }
 
-        public ConfigurableBuilder outputResolver(OutputResolver<String> outputResolver) {
+        public ConfigurableBuilder outputResolver(OutputResolver outputResolver) {
             this.outputResolver = outputResolver;
             return this;
         }
 
+        /** 设置从上下文读取会话 id 的 key（默认 {@link #DEFAULT_CONVERSATION_ID_KEY}）。 */
+        public ConfigurableBuilder conversationIdKey(String conversationIdKey) {
+            this.conversationIdKey = conversationIdKey;
+            return this;
+        }
+
         public ChatGenerationStep build() {
-            OpenAiApi.Builder apiBuilder = OpenAiApi.builder().apiKey(apiKey);
-            if (baseUrl != null && !baseUrl.isEmpty()) {
-                apiBuilder.baseUrl(baseUrl);
-            }
-            OpenAiApi openAiApi = apiBuilder.build();
-            OpenAiChatOptions chatOptions = OpenAiChatOptions.builder()
-                    .model(model)
-                    .streamUsage(true)
-                    .build();
-            OpenAiChatModel chatModel = new OpenAiChatModel(openAiApi, chatOptions, null, null, null);
+            ChatModel chatModel = createOpenAiChatModel(apiKey, baseUrl, model);
 
             ChatModel effectiveSummary = (memoryMode == ChatMemoryMode.COMPRESSING && summaryChatModel == null)
                     ? chatModel
                     : summaryChatModel;
-            ChatMemory chatMemory = buildChatMemory(memoryMode, maxMessages,
+            ChatMemory chatMemory = ChatMemoryFactory.build(memoryMode, maxMessages,
                     effectiveSummary, maxTokens, keepRecentMessages, summaryPrompt);
 
+            InputResolver resolved = inputResolver != null
+                    ? inputResolver
+                    : newPromptInputResolver(systemPrompt, userPrompt, conversationIdKey);
             return new ChatGenerationStep(ChatClient.create(chatModel), systemPrompt, userPrompt, streaming,
-                    chatMemory, historyAdvisor, model, inputResolver, outputResolver);
+                    chatMemory, historyAdvisor, model, resolved, outputResolver, conversationIdKey);
         }
-    }
-
-    private static InputResolver<String> defaultInputResolver() {
-        return new DefaultInputResolver.ByKeyOrDefaultResolver<>(DEFAULT_CONVERSATION_ID_KEY, String.class, null);
     }
 }

@@ -5,16 +5,20 @@ import io.github.aimi.rag.workflow.core.resolver.OutputResolver;
 import io.github.aimi.rag.workflow.ingest.model.Chunk;
 import io.github.aimi.rag.workflow.ingest.model.Embedding;
 import io.github.aimi.rag.workflow.ingest.model.TextToEmbed;
+import io.github.aimi.rag.workflow.ingest.step.embedding.AbstractIngestEmbeddingStep;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Distributes embedding vectors back to chunks: the first empty-name vector becomes the
  * primary vector, each non-empty-name vector is written to metadata as {@code <name>_vector}.
  * A chunk without texts to embed falls back to its content as the primary vector.
+ *
+ * <p>分块列表来自 {@code doProcess} 的输出 Map（由输入解析器透传），因此本解析器无需读取 context。</p>
  */
-public class ChunkEmbeddingOutputResolver implements OutputResolver<List<float[]>> {
+public class ChunkEmbeddingOutputResolver implements OutputResolver {
 
     private final String chunkKey;
     private final String embeddingKey;
@@ -25,10 +29,10 @@ public class ChunkEmbeddingOutputResolver implements OutputResolver<List<float[]
     }
 
     @Override
-    @SuppressWarnings("unchecked")
-    public void resolve(List<float[]> vectors, FlowContext context) {
-        Object value = context.get(chunkKey);
-        if (!(value instanceof List<?> list)) {
+    public void resolve(Map<String, Object> outputs, FlowContext context) {
+        Object chunksValue = outputs.get(chunkKey);
+        Object vectorsValue = outputs.get(AbstractIngestEmbeddingStep.VECTORS_KEY);
+        if (!(chunksValue instanceof List<?> list) || !(vectorsValue instanceof List<?> vectors)) {
             context.set(embeddingKey, List.of());
             return;
         }
@@ -40,10 +44,10 @@ public class ChunkEmbeddingOutputResolver implements OutputResolver<List<float[]
             float[] primary = null;
             List<TextToEmbed> items = chunk.getTextsToEmbed();
             if (items == null || items.isEmpty()) {
-                primary = vectors.get(index++);
+                primary = (float[]) vectors.get(index++);
             } else {
                 for (TextToEmbed item : items) {
-                    float[] vector = vectors.get(index++);
+                    float[] vector = (float[]) vectors.get(index++);
                     if (item.getName() == null || item.getName().isEmpty()) {
                         if (primary == null) {
                             primary = vector;

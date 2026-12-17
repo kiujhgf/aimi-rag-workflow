@@ -2,7 +2,6 @@ package io.github.aimi.rag.workflow.es.step;
 
 import co.elastic.clients.elasticsearch.core.SearchResponse;
 import io.github.aimi.rag.workflow.core.exception.StepExecuteException;
-import io.github.aimi.rag.workflow.core.model.FlowContext;
 import io.github.aimi.rag.workflow.core.resolver.DefaultInputResolver;
 import io.github.aimi.rag.workflow.core.resolver.DefaultOutputResolver;
 import io.github.aimi.rag.workflow.core.resolver.InputResolver;
@@ -11,14 +10,18 @@ import io.github.aimi.rag.workflow.es.client.EsClient;
 import io.github.aimi.rag.workflow.query.model.RetrievalResult;
 import io.github.aimi.rag.workflow.query.model.RetrievalType;
 import io.github.aimi.rag.workflow.query.model.SearchResult;
-import io.github.aimi.rag.workflow.query.step.retrieval.RetrievalStep;
+import io.github.aimi.rag.workflow.query.step.retrieval.AbstractRetrievalStep;
 
 import java.io.IOException;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
-public class EsRetrievalStep extends RetrievalStep {
+public class EsRetrievalStep extends AbstractRetrievalStep {
+
+    /** 查询文本在输入 Map 中的 key。 */
+    public static final String QUERY_TEXT_KEY = "query_text";
 
     private final EsClient esClient;
     private final String indexName;
@@ -29,9 +32,9 @@ public class EsRetrievalStep extends RetrievalStep {
     private final int topK;
 
     private EsRetrievalStep(EsClient esClient, String indexName, String vectorField,
-                           String contentField, String keywordField, RetrievalType retrievalType,
-                           int topK, InputResolver<float[]> inputResolver,
-                           OutputResolver<RetrievalResult> outputResolver) {
+                            String contentField, String keywordField, RetrievalType retrievalType,
+                            int topK, InputResolver inputResolver,
+                            OutputResolver outputResolver) {
         super(inputResolver, outputResolver);
         this.esClient = esClient;
         this.indexName = indexName;
@@ -56,8 +59,9 @@ public class EsRetrievalStep extends RetrievalStep {
     }
 
     @Override
-    protected RetrievalResult doProcess(float[] queryVector, FlowContext context) throws StepExecuteException {
-        String queryText = context.get("query_text", String.class);
+    protected Map<String, Object> doProcess(Map<String, Object> input) throws StepExecuteException {
+        float[] queryVector = (float[]) input.get(QUERY_VECTOR_KEY);
+        String queryText = (String) input.get(QUERY_TEXT_KEY);
         try {
             SearchResponse<Map> response;
             switch (retrievalType) {
@@ -84,7 +88,8 @@ public class EsRetrievalStep extends RetrievalStep {
                     })
                     .collect(Collectors.toList());
 
-            return new RetrievalResult(results, (int) response.hits().total().value());
+            return Collections.singletonMap(RETRIEVAL_RESULT_KEY,
+                    new RetrievalResult(results, (int) response.hits().total().value()));
         } catch (IOException e) {
             throw new StepExecuteException(getName(), e);
         }
@@ -98,8 +103,8 @@ public class EsRetrievalStep extends RetrievalStep {
         private String keywordField = "_content";
         private RetrievalType retrievalType = RetrievalType.VECTOR;
         private int topK = 5;
-        private InputResolver<float[]> inputResolver = new DefaultInputResolver.ByKeyResolver<>("query_vector", float[].class, "es-retrieval");
-        private OutputResolver<RetrievalResult> outputResolver = new DefaultOutputResolver<>("retrieval_result");
+        private InputResolver inputResolver = defaultInputResolver();
+        private OutputResolver outputResolver = DefaultOutputResolver.identity();
 
         private Builder(EsClient esClient) {
             this.esClient = esClient;
@@ -135,12 +140,12 @@ public class EsRetrievalStep extends RetrievalStep {
             return this;
         }
 
-        public Builder inputResolver(InputResolver<float[]> inputResolver) {
+        public Builder inputResolver(InputResolver inputResolver) {
             this.inputResolver = inputResolver;
             return this;
         }
 
-        public Builder outputResolver(OutputResolver<RetrievalResult> outputResolver) {
+        public Builder outputResolver(OutputResolver outputResolver) {
             this.outputResolver = outputResolver;
             return this;
         }
@@ -162,8 +167,8 @@ public class EsRetrievalStep extends RetrievalStep {
         private String keywordField = "_content";
         private RetrievalType retrievalType = RetrievalType.VECTOR;
         private int topK = 5;
-        private InputResolver<float[]> inputResolver = new DefaultInputResolver.ByKeyResolver<>("query_vector", float[].class, "es-retrieval");
-        private OutputResolver<RetrievalResult> outputResolver = new DefaultOutputResolver<>("retrieval_result");
+        private InputResolver inputResolver = defaultInputResolver();
+        private OutputResolver outputResolver = DefaultOutputResolver.identity();
 
         private ConfigurableBuilder() {}
 
@@ -217,12 +222,12 @@ public class EsRetrievalStep extends RetrievalStep {
             return this;
         }
 
-        public ConfigurableBuilder inputResolver(InputResolver<float[]> inputResolver) {
+        public ConfigurableBuilder inputResolver(InputResolver inputResolver) {
             this.inputResolver = inputResolver;
             return this;
         }
 
-        public ConfigurableBuilder outputResolver(OutputResolver<RetrievalResult> outputResolver) {
+        public ConfigurableBuilder outputResolver(OutputResolver outputResolver) {
             this.outputResolver = outputResolver;
             return this;
         }
@@ -237,5 +242,9 @@ public class EsRetrievalStep extends RetrievalStep {
             return new EsRetrievalStep(esClient, indexName, vectorField, contentField,
                     keywordField, retrievalType, topK, inputResolver, outputResolver);
         }
+    }
+
+    private static InputResolver defaultInputResolver() {
+        return DefaultInputResolver.of("es-retrieval", QUERY_VECTOR_KEY, QUERY_TEXT_KEY);
     }
 }

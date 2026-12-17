@@ -4,8 +4,6 @@ import io.github.aimi.rag.workflow.core.exception.FlowValidationException;
 import io.github.aimi.rag.workflow.core.flow.TestSteps.SimpleStep;
 import io.github.aimi.rag.workflow.core.model.FlowDecider;
 import io.github.aimi.rag.workflow.core.step.EndStep;
-import io.github.aimi.rag.workflow.core.step.ParallelEndStep;
-import io.github.aimi.rag.workflow.core.step.ParallelStartStep;
 import io.github.aimi.rag.workflow.core.step.StartStep;
 import org.jgrapht.Graph;
 import org.junit.jupiter.api.Test;
@@ -17,8 +15,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class FlowBuilderTest {
 
     @Test
-    void shouldBuildEmptyFlowWithAutoStartEnd() {
-        Flow flow = FlowBuilder.create().build();
+    void shouldBuildEmptyFlow() {
+        Flow flow = FlowBuilder.create().start().end().build();
 
         assertNotNull(flow);
         assertNotNull(flow.getStartNode());
@@ -59,6 +57,8 @@ class FlowBuilderTest {
                 .decider(decider, "route-decider")
                 .on("A").to(stepA)
                 .on("B").to(stepB)
+                .endBranch()
+                .end()
                 .build();
 
         Graph<FlowNode, FlowEdge> graph = flow.getGraph();
@@ -84,7 +84,8 @@ class FlowBuilderTest {
                 .decider(decider, "route")
                 .on("A").to(new SimpleStep("branchA"))
                 .on("*").to(defaultStep)
-                .from(defaultStep)
+                .endBranch()
+                .end()
                 .build();
 
         Graph<FlowNode, FlowEdge> graph = flow.getGraph();
@@ -121,19 +122,6 @@ class FlowBuilderTest {
     }
 
     @Test
-    void shouldThrowWhenLoopNotClosed() {
-        SimpleStep step = new SimpleStep("step");
-        FlowDecider decider = ctx -> "continue";
-
-        assertThrows(FlowValidationException.class, () ->
-                FlowBuilder.create()
-                        .start()
-                        .loop(decider)
-                        .step(step)
-                        .build());
-    }
-
-    @Test
     void shouldThrowWhenLoopBodyEmpty() {
         FlowDecider decider = ctx -> "continue";
 
@@ -142,20 +130,43 @@ class FlowBuilderTest {
                         .start()
                         .loop(decider)
                         .endLoop()
+                        .end()
                         .build());
     }
 
     @Test
-    void shouldThrowWhenNestedLoop() {
-        FlowDecider decider1 = ctx -> "a";
-        FlowDecider decider2 = ctx -> "b";
+    void shouldThrowWhenDoubleEndLoop() {
+        SimpleStep step = new SimpleStep("step");
+        FlowDecider decider = ctx -> "continue";
 
         assertThrows(FlowValidationException.class, () ->
                 FlowBuilder.create()
                         .start()
-                        .loop(decider1)
-                        .loop(decider2)
-                        .build());
+                        .loop(decider)
+                        .step(step)
+                        .endLoop()
+                        .endLoop());
+    }
+
+    @Test
+    void shouldBuildNestedLoop() {
+        SimpleStep outer = new SimpleStep("outer");
+        SimpleStep inner = new SimpleStep("inner");
+        FlowDecider outerDecider = ctx -> "x";
+        FlowDecider innerDecider = ctx -> "y";
+
+        Flow flow = FlowBuilder.create()
+                .start()
+                .loop(outerDecider)
+                .step(outer)
+                .loop(innerDecider)
+                .step(inner)
+                .endLoop()
+                .endLoop()
+                .end()
+                .build();
+
+        assertNotNull(flow);
     }
 
     @Test
@@ -187,7 +198,7 @@ class FlowBuilderTest {
     }
 
     @Test
-    void shouldThrowWhenParallelNotClosed() {
+    void shouldThrowWhenDoubleEndParallel() {
         SimpleStep step = new SimpleStep("step");
 
         assertThrows(FlowValidationException.class, () ->
@@ -196,44 +207,37 @@ class FlowBuilderTest {
                         .parallel()
                         .on()
                         .step(step)
-                        .build());
+                        .endParallel()
+                        .endParallel());
     }
 
     @Test
-    void shouldThrowWhenNestedParallel() {
-        assertThrows(FlowValidationException.class, () ->
-                FlowBuilder.create()
-                        .start()
-                        .parallel()
-                        .on()
-                        .parallel()
-                        .build());
-    }
-
-    @Test
-    void shouldSupportFromStep() {
-        SimpleStep step1 = new SimpleStep("step1");
-        SimpleStep step2 = new SimpleStep("step2");
-        SimpleStep step3 = new SimpleStep("step3");
+    void shouldBuildNestedParallel() {
+        SimpleStep a1 = new SimpleStep("a1");
+        SimpleStep a2 = new SimpleStep("a2");
+        SimpleStep b1 = new SimpleStep("b1");
 
         Flow flow = FlowBuilder.create()
                 .start()
-                .step(step1)
-                .step(step2)
-                .from(step1)
-                .step(step3)
+                .parallel()
+                .on()
+                .parallel()
+                .on()
+                .step(a1)
+                .on()
+                .step(a2)
+                .endParallel()
+                .on()
+                .step(b1)
+                .endParallel()
+                .end()
                 .build();
 
-        Graph<FlowNode, FlowEdge> graph = flow.getGraph();
-        FlowNode step1Node = new FlowNode(step1);
-        FlowNode step3Node = new FlowNode(step3);
-
-        assertNotNull(findEdge(graph, step1Node, step3Node));
+        assertNotNull(flow);
     }
 
     @Test
     void shouldSupportToFlowEndStep() {
-        SimpleStep earlyEnd = new SimpleStep("early-end");
         FlowDecider decider = ctx -> "end";
 
         Flow flow = FlowBuilder.create()
@@ -241,6 +245,8 @@ class FlowBuilderTest {
                 .decider(decider, "check")
                 .on("end").to(Flow.END_STEP)
                 .on("*").to(new SimpleStep("continue"))
+                .endBranch()
+                .end()
                 .build();
 
         Graph<FlowNode, FlowEdge> graph = flow.getGraph();

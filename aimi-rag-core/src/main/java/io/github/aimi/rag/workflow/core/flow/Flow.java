@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 
 public class Flow {
@@ -34,10 +35,32 @@ public class Flow {
     private final FlowNode endNode;
     private final List<FlowExecutionListener> listeners = new ArrayList<>();
 
+    /** 循环回边目标（body 首节点）→ 循环 decider 列表，用于每次进入循环时重置计数。 */
+    private final Map<FlowNode, List<FlowNode>> loopDecidersByEntry = new HashMap<>();
+    /** regionId → 并发区域结束节点，用于嵌套时精确配对。 */
+    private final Map<String, FlowNode> parallelEndByRegionId = new HashMap<>();
+
     public Flow(Graph<FlowNode, FlowEdge> graph, FlowNode startNode, FlowNode endNode) {
         this.graph = graph;
         this.startNode = startNode;
         this.endNode = endNode;
+        indexGraph();
+    }
+
+    private void indexGraph() {
+        for (FlowEdge edge : graph.edgeSet()) {
+            if (FlowEdge.LOOP.equals(edge.getStatus())) {
+                FlowNode decider = graph.getEdgeSource(edge);
+                FlowNode entry = graph.getEdgeTarget(edge);
+                loopDecidersByEntry.computeIfAbsent(entry, k -> new ArrayList<>()).add(decider);
+            }
+        }
+        for (FlowNode node : graph.vertexSet()) {
+            if (node.isStep() && node.getStep() instanceof ParallelEndStep) {
+                ParallelEndStep end = (ParallelEndStep) node.getStep();
+                parallelEndByRegionId.put(end.getRegionId(), node);
+            }
+        }
     }
 
     FlowNode getStartNode() {
@@ -69,8 +92,8 @@ public class Flow {
         notifyFlowStart(context);
 
         try {
+            Map<String, Integer> loopCounters = new ConcurrentHashMap<>();
             FlowNode current = startNode;
-            Map<String, Integer> loopCounters = new HashMap<>();
 
             while (current != null) {
                 if (current.equals(endNode)) {
@@ -82,7 +105,7 @@ public class Flow {
 
                 try {
                     if (isParallelStart(current)) {
-                        current = executeParallel(current, context);
+                        current = executeParallel(current, context, loopCounters);
                         continue;
                     }
 
@@ -116,19 +139,7 @@ public class Flow {
                     }
 
                     FlowNode next = findNextNode(current, deciderResult);
-
-                    if (next != null && isLoopBack(current, next)) {
-                        Integer count = loopCounters.merge(current.getName(), 1, Integer::sum);
-                        int maxIterations = current.getLoopConfig() != null 
-                                ? current.getLoopConfig().getMaxIterations() 
-                                : DEFAULT_LOOP_MAX_ITERATIONS;
-                        if (count > maxIterations) {
-                            FlowException ex = new FlowException("Loop exceeded max iterations (" + maxIterations + ") at: " + current.getName());
-                            notifyStepFailure(stepName, ex, context);
-                            throw ex;
-                        }
-                    }
-
+                    advanceLoopCounter(current, next, loopCounters);
                     current = next;
 
                 } catch (StepExecuteException e) {
@@ -170,11 +181,43 @@ public class Flow {
     private boolean isLoopBack(FlowNode from, FlowNode to) {
         Set<FlowEdge> edges = graph.getAllEdges(from, to);
         for (FlowEdge edge : edges) {
-            if ("LOOP".equals(edge.getStatus())) {
+            if (FlowEdge.LOOP.equals(edge.getStatus())) {
                 return true;
             }
         }
         return false;
+    }
+
+    private void advanceLoopCounter(FlowNode current, FlowNode next, Map<String, Integer> loopCounters) {
+        if (next == null) {
+            return;
+        }
+        if (isLoopBack(current, next)) {
+            int maxIterations = current.getLoopConfig() != null
+                    ? current.getLoopConfig().getMaxIterations()
+                    : DEFAULT_LOOP_MAX_ITERATIONS;
+            Integer count = loopCounters.merge(current.getName(), 1, Integer::sum);
+            if (count > maxIterations) {
+                throw new FlowException(
+                        "Loop exceeded max iterations (" + maxIterations + ") at: " + current.getName());
+            }
+            // 其它共享该入口的循环被重新进入，重置其计数
+            resetSiblingLoops(next, current, loopCounters);
+        } else {
+            resetSiblingLoops(next, null, loopCounters);
+        }
+    }
+
+    private void resetSiblingLoops(FlowNode entry, FlowNode exclude, Map<String, Integer> loopCounters) {
+        List<FlowNode> deciders = loopDecidersByEntry.get(entry);
+        if (deciders == null) {
+            return;
+        }
+        for (FlowNode decider : deciders) {
+            if (!decider.equals(exclude)) {
+                loopCounters.remove(decider.getName());
+            }
+        }
     }
 
     private FlowNode findNextNode(FlowNode current, String deciderResult) {
@@ -198,13 +241,17 @@ public class Flow {
             }
         }
 
+        // 步骤节点可能只通过 LOOP 回边返回决策器（如工具节点回到工具路由决策器），
+        // 此时没有任何 wildcard 出边，需沿 LOOP 回边继续。
+        for (FlowEdge edge : outgoingEdges) {
+            if (FlowEdge.LOOP.equals(edge.getStatus())) {
+                return graph.getEdgeTarget(edge);
+            }
+        }
+
         return null;
     }
 
-    /**
-     * Finds the error-handling target of a node via its ERROR edge,
-     * or null when the node has no error route.
-     */
     private FlowNode findErrorNode(FlowNode node) {
         for (FlowEdge edge : graph.outgoingEdgesOf(node)) {
             if (edge.isError()) {
@@ -214,7 +261,8 @@ public class Flow {
         return null;
     }
 
-    private FlowNode executeParallel(FlowNode parallelStartNode, FlowContext mainContext) {
+    private FlowNode executeParallel(FlowNode parallelStartNode, FlowContext mainContext,
+                                     Map<String, Integer> loopCounters) {
         ParallelStartStep parallelStartStep = (ParallelStartStep) parallelStartNode.getStep();
 
         parallelStartNode.execute(mainContext);
@@ -227,35 +275,26 @@ public class Flow {
         try {
             Set<FlowEdge> outgoingEdges = graph.outgoingEdgesOf(parallelStartNode);
             List<FlowNode> branchStarts = new ArrayList<>();
-
             for (FlowEdge edge : outgoingEdges) {
                 branchStarts.add(graph.getEdgeTarget(edge));
             }
 
-            List<CompletableFuture<FlowContext>> futures = new ArrayList<>();
+            FlowNode parallelEndNode = parallelEndByRegionId.get(parallelStartStep.getRegionId());
+            if (parallelEndNode == null) {
+                throw new FlowException(
+                        "Parallel end node not found for region " + parallelStartStep.getRegionId());
+            }
 
+            List<CompletableFuture<FlowContext>> futures = new ArrayList<>();
             for (FlowNode branchStart : branchStarts) {
                 futures.add(CompletableFuture.supplyAsync(() -> {
                     FlowContext subContext = FlowContext.create();
-                    executeBranch(branchStart, subContext);
+                    executeBranch(branchStart, subContext, loopCounters);
                     return subContext;
                 }, executor));
             }
 
             CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
-
-            FlowNode parallelEndNode = null;
-            for (FlowNode branchStart : branchStarts) {
-                FlowNode endOfBranch = findParallelEnd(branchStart);
-                if (endOfBranch != null) {
-                    parallelEndNode = endOfBranch;
-                    break;
-                }
-            }
-
-            if (parallelEndNode == null) {
-                throw new FlowException("Parallel end node not found");
-            }
 
             ParallelEndStep parallelEndStep = (ParallelEndStep) parallelEndNode.getStep();
             parallelEndStep.clearSubContexts();
@@ -265,15 +304,13 @@ public class Flow {
 
             parallelEndNode.execute(mainContext);
 
-            FlowNode afterParallel = findNextNode(parallelEndNode, null);
-            return afterParallel;
-
+            return findNextNode(parallelEndNode, null);
         } finally {
             parallelStartStep.shutdownExecutor();
         }
     }
 
-    private void executeBranch(FlowNode startNode, FlowContext context) {
+    private void executeBranch(FlowNode startNode, FlowContext context, Map<String, Integer> loopCounters) {
         FlowNode current = startNode;
 
         while (current != null) {
@@ -281,53 +318,48 @@ public class Flow {
                 break;
             }
 
+            if (isParallelStart(current)) {
+                current = executeParallel(current, context, loopCounters);
+                continue;
+            }
+
             if (current.isDecider()) {
                 String result = current.decide(context);
-                current = findNextNode(current, result);
-            } else {
-                StepStatus status;
-                try {
-                    status = current.execute(context);
-                } catch (StepExecuteException e) {
-                    FlowNode errorNode = findErrorNode(current);
-                    if (errorNode == null) {
-                        throw e;
-                    }
-                    context.set(StepErrorInfo.CONTEXT_KEY, new StepErrorInfo(current.getName(), e));
-                    current = errorNode;
-                    continue;
-                }
-                if (status == StepStatus.FAILED) {
-                    FlowNode errorNode = findErrorNode(current);
-                    if (errorNode == null) {
-                        throw new FlowException("Branch failed at step: " + current.getName());
-                    }
-                    context.set(StepErrorInfo.CONTEXT_KEY, new StepErrorInfo(current.getName(),
-                            new FlowException("Step '" + current.getName() + "' returned FAILED status")));
-                    current = errorNode;
-                    continue;
-                }
-                if (status == StepStatus.END) {
-                    break;
-                }
-                current = findNextNode(current, null);
+                FlowNode next = findNextNode(current, result);
+                advanceLoopCounter(current, next, loopCounters);
+                current = next;
+                continue;
             }
-        }
-    }
 
-    private FlowNode findParallelEnd(FlowNode startNode) {
-        FlowNode current = startNode;
-        java.util.Set<FlowNode> visited = new java.util.HashSet<>();
-
-        while (current != null && !visited.contains(current)) {
-            if (isParallelEnd(current)) {
-                return current;
+            StepStatus status;
+            try {
+                status = current.execute(context);
+            } catch (StepExecuteException e) {
+                FlowNode errorNode = findErrorNode(current);
+                if (errorNode == null) {
+                    throw e;
+                }
+                context.set(StepErrorInfo.CONTEXT_KEY, new StepErrorInfo(current.getName(), e));
+                current = errorNode;
+                continue;
             }
-            visited.add(current);
-            current = findNextNode(current, null);
+            if (status == StepStatus.FAILED) {
+                FlowNode errorNode = findErrorNode(current);
+                if (errorNode == null) {
+                    throw new FlowException("Branch failed at step: " + current.getName());
+                }
+                context.set(StepErrorInfo.CONTEXT_KEY, new StepErrorInfo(current.getName(),
+                        new FlowException("Step '" + current.getName() + "' returned FAILED status")));
+                current = errorNode;
+                continue;
+            }
+            if (status == StepStatus.END) {
+                break;
+            }
+            FlowNode next = findNextNode(current, null);
+            advanceLoopCounter(current, next, loopCounters);
+            current = next;
         }
-
-        return null;
     }
 
     private void notifyFlowStart(FlowContext context) {

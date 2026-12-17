@@ -22,6 +22,7 @@ import org.springframework.core.ParameterizedTypeReference;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -193,7 +194,8 @@ class StructuredChatGenerationStepTest {
     @Test
     void shouldUseCustomOutputResolver() throws Exception {
         ChatModel chatModel = mockModelReturning("{\"name\":\"钱七\",\"age\":3}");
-        OutputResolver<Person> resolver = (value, ctx) -> ctx.set("my-result", value);
+        OutputResolver resolver = (outputs, ctx) ->
+                ctx.set("my-result", outputs.get(StructuredChatGenerationStep.STRUCTURED_KEY));
 
         StructuredChatGenerationStep<Person> step = StructuredChatGenerationStep
                 .builder(ChatClient.create(chatModel), Person.class)

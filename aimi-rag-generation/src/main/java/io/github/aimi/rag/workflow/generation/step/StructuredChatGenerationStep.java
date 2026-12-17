@@ -1,26 +1,26 @@
 package io.github.aimi.rag.workflow.generation.step;
 
 import io.github.aimi.rag.workflow.core.exception.StepExecuteException;
-import io.github.aimi.rag.workflow.core.model.FlowCategory;
-import io.github.aimi.rag.workflow.core.model.FlowContext;
-import io.github.aimi.rag.workflow.core.model.StepType;
 import io.github.aimi.rag.workflow.core.resolver.DefaultOutputResolver;
 import io.github.aimi.rag.workflow.core.resolver.InputResolver;
 import io.github.aimi.rag.workflow.core.resolver.OutputResolver;
-import io.github.aimi.rag.workflow.core.step.AbstractStep;
+import io.github.aimi.rag.workflow.generation.memory.ChatMemoryFactory;
+import io.github.aimi.rag.workflow.generation.memory.ChatMemoryMode;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
+import org.springframework.ai.chat.client.advisor.api.Advisor;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.converter.BeanOutputConverter;
 import org.springframework.ai.converter.StructuredOutputConverter;
-import org.springframework.ai.openai.OpenAiChatModel;
-import org.springframework.ai.openai.OpenAiChatOptions;
-import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.core.ParameterizedTypeReference;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 支持结构化输出的聊天生成步骤，通过 {@link ChatClient#prompt()} 的 {@code entity()}
@@ -30,7 +30,12 @@ import java.util.List;
  * <p>消息组装规则与 {@link ChatGenerationStep} 一致：{@code messages} 非空时透传，
  * 否则由 systemPrompt / userPrompt 组装（支持 {@code {key}} 占位符）。</p>
  *
- * <p>转换结果写入 {@link FlowContext}，默认 key 为 {@code structured}。
+ * <p>记忆/历史策略与 {@link ChatGenerationStep} 对齐，通过
+ * {@link Builder#memoryMode(ChatMemoryMode)} 选择：{@link ChatMemoryMode#WINDOW}（窗口工作记忆）、
+ * {@link ChatMemoryMode#COMPRESSING}（LLM 上下文压缩）、{@link ChatMemoryMode#ALL}（窗口记忆 + 全量历史留痕）。
+ * 会话 id 从上下文 {@code conversation_id} 读取（缺失时用构建期 UUID 兜底）。</p>
+ *
+ * <p>转换结果写入上下文，默认 key 为 {@code structured}。
  * 转换失败抛 {@link StepExecuteException}。</p>
  *
  * <p>流式输出：该 Step 内部始终使用 {@code stream()} 调用模型，等待全部分片返回后
@@ -50,26 +55,33 @@ import java.util.List;
  *
  * @param <T> 结构化输出类型
  */
-public class StructuredChatGenerationStep<T> extends AbstractStep<List<Message>, T> {
+public class StructuredChatGenerationStep<T> extends AbstractChatGenerationStep {
 
     private static final String STEP_NAME = "structured-chat-generation";
 
-    private final ChatClient chatClient;
+    private static final String DEFAULT_CONVERSATION_ID_KEY = "conversation_id";
+
+    /** 输入 Map 中消息列表的 key。 */
+    public static final String MESSAGES_KEY = "messages";
+
+    /** 输出 Map 中结构化结果的 key。 */
+    public static final String STRUCTURED_KEY = "structured";
+
     private final StructuredOutputConverter<T> outputConverter;
-    private final String systemPrompt;
-    private final String userPrompt;
+    private final MessageChatMemoryAdvisor memoryAdvisor;
 
     private StructuredChatGenerationStep(ChatClient chatClient,
                                          StructuredOutputConverter<T> outputConverter,
                                          String systemPrompt,
                                          String userPrompt,
-                                         InputResolver<List<Message>> inputResolver,
-                                         OutputResolver<T> outputResolver) {
-        super(inputResolver, outputResolver);
-        this.chatClient = chatClient;
+                                         ChatMemory chatMemory,
+                                         Advisor historyAdvisor,
+                                         String model,
+                                         InputResolver inputResolver,
+                                         OutputResolver outputResolver) {
+        super(chatClient, systemPrompt, userPrompt, chatMemory, historyAdvisor, model, inputResolver, outputResolver);
         this.outputConverter = outputConverter;
-        this.systemPrompt = systemPrompt;
-        this.userPrompt = userPrompt;
+        this.memoryAdvisor = buildMemoryAdvisor();
     }
 
     public static <T> Builder<T> builder(ChatClient chatClient, Class<T> outputType) {
@@ -98,31 +110,20 @@ public class StructuredChatGenerationStep<T> extends AbstractStep<List<Message>,
     }
 
     @Override
-    public StepType getType() {
-        return StepType.GENERATION;
-    }
-
-    @Override
-    public FlowCategory getCategory() {
-        return FlowCategory.QUERY;
-    }
-
-    @Override
     @SuppressWarnings("unchecked")
-    public Class<List<Message>> getInputType() {
-        return (Class<List<Message>>) (Class<?>) List.class;
-    }
-
-    @Override
-    protected T doProcess(List<Message> input, FlowContext context) throws StepExecuteException {
-        List<Message> messages = ChatMessageAssembler.resolve(input, systemPrompt, userPrompt, context, STEP_NAME);
+    protected Map<String, Object> doProcess(Map<String, Object> context) throws StepExecuteException {
+        List<Message> input = (List<Message>) context.get(MESSAGES_KEY);
+        List<Message> messages = resolveMessages(input, context);
+        String conversationId = resolveConversationId(context, DEFAULT_CONVERSATION_ID_KEY);
         try {
             List<Message> streamingMessages = appendFormatInstructions(messages, outputConverter.getFormat());
             StringBuilder raw = new StringBuilder();
-            chatClient.prompt().messages(streamingMessages).stream().content()
+            chatClient.prompt().messages(streamingMessages)
+                    .advisors(a -> applyAdvisors(a, conversationId, context, memoryAdvisor))
+                    .stream().content()
                     .doOnNext(raw::append)
                     .blockLast();
-            return outputConverter.convert(raw.toString());
+            return Collections.singletonMap(STRUCTURED_KEY, outputConverter.convert(raw.toString()));
         } catch (RuntimeException e) {
             throw new StepExecuteException(STEP_NAME, "Failed to generate structured output", e);
         }
@@ -156,21 +157,20 @@ public class StructuredChatGenerationStep<T> extends AbstractStep<List<Message>,
         return outputConverter;
     }
 
-    public String getSystemPrompt() {
-        return systemPrompt;
-    }
-
-    public String getUserPrompt() {
-        return userPrompt;
-    }
-
     public static class Builder<T> {
         private final ChatClient chatClient;
         private final StructuredOutputConverter<T> outputConverter;
         private String systemPrompt;
         private String userPrompt;
-        private InputResolver<List<Message>> inputResolver = ChatMessageAssembler.defaultInputResolver();
-        private OutputResolver<T> outputResolver = new DefaultOutputResolver<>("structured");
+        private ChatMemoryMode memoryMode = ChatMemoryMode.WINDOW;
+        private int maxMessages = ChatMemoryFactory.DEFAULT_MAX_MESSAGES;
+        private ChatModel summaryChatModel;
+        private int maxTokens = ChatMemoryFactory.DEFAULT_MAX_TOKENS;
+        private int keepRecentMessages = ChatMemoryFactory.DEFAULT_KEEP_RECENT_MESSAGES;
+        private String summaryPrompt;
+        private Advisor historyAdvisor;
+        private InputResolver inputResolver;
+        private OutputResolver outputResolver = DefaultOutputResolver.identity();
 
         private Builder(ChatClient chatClient, StructuredOutputConverter<T> outputConverter) {
             this.chatClient = chatClient;
@@ -187,19 +187,59 @@ public class StructuredChatGenerationStep<T> extends AbstractStep<List<Message>,
             return this;
         }
 
-        public Builder<T> inputResolver(InputResolver<List<Message>> inputResolver) {
+        public Builder<T> memoryMode(ChatMemoryMode memoryMode) {
+            this.memoryMode = memoryMode;
+            return this;
+        }
+
+        public Builder<T> maxMessages(int maxMessages) {
+            this.maxMessages = maxMessages;
+            return this;
+        }
+
+        public Builder<T> summaryChatModel(ChatModel summaryChatModel) {
+            this.summaryChatModel = summaryChatModel;
+            return this;
+        }
+
+        public Builder<T> maxTokens(int maxTokens) {
+            this.maxTokens = maxTokens;
+            return this;
+        }
+
+        public Builder<T> keepRecentMessages(int keepRecentMessages) {
+            this.keepRecentMessages = keepRecentMessages;
+            return this;
+        }
+
+        public Builder<T> summaryPrompt(String summaryPrompt) {
+            this.summaryPrompt = summaryPrompt;
+            return this;
+        }
+
+        public Builder<T> historyAdvisor(Advisor historyAdvisor) {
+            this.historyAdvisor = historyAdvisor;
+            return this;
+        }
+
+        public Builder<T> inputResolver(InputResolver inputResolver) {
             this.inputResolver = inputResolver;
             return this;
         }
 
-        public Builder<T> outputResolver(OutputResolver<T> outputResolver) {
+        public Builder<T> outputResolver(OutputResolver outputResolver) {
             this.outputResolver = outputResolver;
             return this;
         }
 
         public StructuredChatGenerationStep<T> build() {
+            ChatMemory chatMemory = ChatMemoryFactory.build(memoryMode, maxMessages,
+                    summaryChatModel, maxTokens, keepRecentMessages, summaryPrompt);
+            InputResolver resolved = inputResolver != null
+                    ? inputResolver
+                    : newPromptInputResolver(systemPrompt, userPrompt, DEFAULT_CONVERSATION_ID_KEY, MESSAGES_KEY);
             return new StructuredChatGenerationStep<>(chatClient, outputConverter, systemPrompt, userPrompt,
-                    inputResolver, outputResolver);
+                    chatMemory, historyAdvisor, null, resolved, outputResolver);
         }
     }
 
@@ -210,8 +250,15 @@ public class StructuredChatGenerationStep<T> extends AbstractStep<List<Message>,
         private String model = "gpt-4o-mini";
         private String systemPrompt;
         private String userPrompt;
-        private InputResolver<List<Message>> inputResolver = ChatMessageAssembler.defaultInputResolver();
-        private OutputResolver<T> outputResolver = new DefaultOutputResolver<>("structured");
+        private ChatMemoryMode memoryMode = ChatMemoryMode.WINDOW;
+        private int maxMessages = ChatMemoryFactory.DEFAULT_MAX_MESSAGES;
+        private ChatModel summaryChatModel;
+        private int maxTokens = ChatMemoryFactory.DEFAULT_MAX_TOKENS;
+        private int keepRecentMessages = ChatMemoryFactory.DEFAULT_KEEP_RECENT_MESSAGES;
+        private String summaryPrompt;
+        private Advisor historyAdvisor;
+        private InputResolver inputResolver;
+        private OutputResolver outputResolver = DefaultOutputResolver.identity();
 
         private ConfigurableBuilder(StructuredOutputConverter<T> outputConverter) {
             this.outputConverter = outputConverter;
@@ -242,28 +289,65 @@ public class StructuredChatGenerationStep<T> extends AbstractStep<List<Message>,
             return this;
         }
 
-        public ConfigurableBuilder<T> inputResolver(InputResolver<List<Message>> inputResolver) {
+        public ConfigurableBuilder<T> memoryMode(ChatMemoryMode memoryMode) {
+            this.memoryMode = memoryMode;
+            return this;
+        }
+
+        public ConfigurableBuilder<T> maxMessages(int maxMessages) {
+            this.maxMessages = maxMessages;
+            return this;
+        }
+
+        public ConfigurableBuilder<T> summaryChatModel(ChatModel summaryChatModel) {
+            this.summaryChatModel = summaryChatModel;
+            return this;
+        }
+
+        public ConfigurableBuilder<T> maxTokens(int maxTokens) {
+            this.maxTokens = maxTokens;
+            return this;
+        }
+
+        public ConfigurableBuilder<T> keepRecentMessages(int keepRecentMessages) {
+            this.keepRecentMessages = keepRecentMessages;
+            return this;
+        }
+
+        public ConfigurableBuilder<T> summaryPrompt(String summaryPrompt) {
+            this.summaryPrompt = summaryPrompt;
+            return this;
+        }
+
+        public ConfigurableBuilder<T> historyAdvisor(Advisor historyAdvisor) {
+            this.historyAdvisor = historyAdvisor;
+            return this;
+        }
+
+        public ConfigurableBuilder<T> inputResolver(InputResolver inputResolver) {
             this.inputResolver = inputResolver;
             return this;
         }
 
-        public ConfigurableBuilder<T> outputResolver(OutputResolver<T> outputResolver) {
+        public ConfigurableBuilder<T> outputResolver(OutputResolver outputResolver) {
             this.outputResolver = outputResolver;
             return this;
         }
 
         public StructuredChatGenerationStep<T> build() {
-            OpenAiApi.Builder apiBuilder = OpenAiApi.builder().apiKey(apiKey);
-            if (baseUrl != null && !baseUrl.isEmpty()) {
-                apiBuilder.baseUrl(baseUrl);
-            }
-            OpenAiApi openAiApi = apiBuilder.build();
-            OpenAiChatOptions chatOptions = OpenAiChatOptions.builder()
-                    .model(model)
-                    .build();
-            OpenAiChatModel chatModel = new OpenAiChatModel(openAiApi, chatOptions, null, null, null);
+            ChatModel chatModel = createOpenAiChatModel(apiKey, baseUrl, model);
+
+            ChatModel effectiveSummary = (memoryMode == ChatMemoryMode.COMPRESSING && summaryChatModel == null)
+                    ? chatModel
+                    : summaryChatModel;
+            ChatMemory chatMemory = ChatMemoryFactory.build(memoryMode, maxMessages,
+                    effectiveSummary, maxTokens, keepRecentMessages, summaryPrompt);
+
+            InputResolver resolved = inputResolver != null
+                    ? inputResolver
+                    : newPromptInputResolver(systemPrompt, userPrompt, DEFAULT_CONVERSATION_ID_KEY, MESSAGES_KEY);
             return new StructuredChatGenerationStep<>(ChatClient.create(chatModel), outputConverter,
-                    systemPrompt, userPrompt, inputResolver, outputResolver);
+                    systemPrompt, userPrompt, chatMemory, historyAdvisor, model, resolved, outputResolver);
         }
     }
 }

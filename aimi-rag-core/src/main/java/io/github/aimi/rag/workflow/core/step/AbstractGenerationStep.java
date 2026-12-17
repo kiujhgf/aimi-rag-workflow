@@ -1,30 +1,25 @@
 package io.github.aimi.rag.workflow.core.step;
 
-import io.github.aimi.rag.workflow.core.exception.StepExecuteException;
 import io.github.aimi.rag.workflow.core.model.FlowCategory;
-import io.github.aimi.rag.workflow.core.model.FlowContext;
 import io.github.aimi.rag.workflow.core.model.StepType;
 import io.github.aimi.rag.workflow.core.resolver.InputResolver;
 import io.github.aimi.rag.workflow.core.resolver.OutputResolver;
-import org.springframework.ai.chat.messages.Message;
-
-import java.util.List;
 
 /**
  * Base generation step: takes prepared chat messages and produces the raw model answer.
  * Prompt assembly and result mapping are delegated to the configured resolvers.
  */
-public abstract class GenerationStep extends AbstractStep<List<Message>, String> {
+public abstract class AbstractGenerationStep extends AbstractStep {
 
-    protected GenerationStep() {
+    protected AbstractGenerationStep() {
         super();
     }
 
-    protected GenerationStep(InputResolver<List<Message>> inputResolver) {
+    protected AbstractGenerationStep(InputResolver inputResolver) {
         super(inputResolver);
     }
 
-    protected GenerationStep(InputResolver<List<Message>> inputResolver, OutputResolver<String> outputResolver) {
+    protected AbstractGenerationStep(InputResolver inputResolver, OutputResolver outputResolver) {
         super(inputResolver, outputResolver);
     }
 
@@ -42,13 +37,4 @@ public abstract class GenerationStep extends AbstractStep<List<Message>, String>
     public FlowCategory getCategory() {
         return FlowCategory.QUERY;
     }
-
-    @Override
-    @SuppressWarnings("unchecked")
-    public Class<List<Message>> getInputType() {
-        return (Class<List<Message>>) (Class<?>) List.class;
-    }
-
-    @Override
-    protected abstract String doProcess(List<Message> input, FlowContext context) throws StepExecuteException;
 }

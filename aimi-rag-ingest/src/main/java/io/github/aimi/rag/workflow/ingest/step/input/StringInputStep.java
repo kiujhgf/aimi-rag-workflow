@@ -1,17 +1,23 @@
 package io.github.aimi.rag.workflow.ingest.step.input;
 
 import io.github.aimi.rag.workflow.core.exception.StepExecuteException;
-import io.github.aimi.rag.workflow.core.model.FlowContext;
 import io.github.aimi.rag.workflow.core.resolver.DefaultInputResolver;
 import io.github.aimi.rag.workflow.core.resolver.DefaultOutputResolver;
 import io.github.aimi.rag.workflow.core.resolver.InputResolver;
 import io.github.aimi.rag.workflow.core.resolver.OutputResolver;
 
-import java.util.List;
+import java.util.Collections;
+import java.util.Map;
 
-public class StringInputStep extends InputStep<List<String>> {
+public class StringInputStep extends AbstractInputStep {
 
-    private StringInputStep(InputResolver<List<String>> inputResolver, OutputResolver<List<String>> outputResolver) {
+    /** 上下文中的输入 key。 */
+    public static final String INPUT_KEY = "input";
+
+    /** 输出到上下文中的文本列表 key。 */
+    public static final String TEXTS_KEY = "texts";
+
+    private StringInputStep(InputResolver inputResolver, OutputResolver outputResolver) {
         super(inputResolver, outputResolver);
     }
 
@@ -25,22 +31,22 @@ public class StringInputStep extends InputStep<List<String>> {
     }
 
     @Override
-    protected List<String> doProcess(List<String> input, FlowContext context) throws StepExecuteException {
-        return input;
+    protected Map<String, Object> doProcess(Map<String, Object> input) throws StepExecuteException {
+        return Collections.singletonMap(TEXTS_KEY, input.get(INPUT_KEY));
     }
 
     public static class Builder {
-        private InputResolver<List<String>> inputResolver = new DefaultInputResolver.ByKeyResolver<>("input", List.class, "string-input");
-        private OutputResolver<List<String>> outputResolver = new DefaultOutputResolver<>("texts");
+        private InputResolver inputResolver = DefaultInputResolver.of("string-input", INPUT_KEY);
+        private OutputResolver outputResolver = DefaultOutputResolver.identity();
 
         private Builder() {}
 
-        public Builder inputResolver(InputResolver<List<String>> inputResolver) {
+        public Builder inputResolver(InputResolver inputResolver) {
             this.inputResolver = inputResolver;
             return this;
         }
 
-        public Builder outputResolver(OutputResolver<List<String>> outputResolver) {
+        public Builder outputResolver(OutputResolver outputResolver) {
             this.outputResolver = outputResolver;
             return this;
         }

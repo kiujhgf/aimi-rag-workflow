@@ -92,7 +92,7 @@ class MineruParseStepTest {
 
             MineruParseStep step = MineruParseStep.builder(client)
                     .responseParser(parser)
-                    .outputResolver(new DefaultOutputResolver<>("myTexts"))
+                    .outputResolver(DefaultOutputResolver.of(MineruParseStep.DEFAULT_OUTPUT_KEY, "myTexts"))
                     .build();
             step.process(ctx);
 

@@ -10,5 +10,6 @@ public enum StepType {
     END,
     RETRIEVAL,
     GENERATION,
-    CUSTOM
+    CUSTOM,
+    TOOL
 }

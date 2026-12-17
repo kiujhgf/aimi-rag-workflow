@@ -1,11 +1,11 @@
 package io.github.aimi.rag.workflow.core.step;
 
-import io.github.aimi.rag.workflow.core.exception.ResolveInputException;
-import io.github.aimi.rag.workflow.core.model.FlowContext;
 import io.github.aimi.rag.workflow.core.model.FlowCategory;
 import io.github.aimi.rag.workflow.core.model.StepType;
 
-public class StartStep extends AbstractStep<Void, Void> {
+import java.util.Map;
+
+public class StartStep extends AbstractStep {
 
     public static final StartStep INSTANCE = new StartStep();
 
@@ -28,21 +28,7 @@ public class StartStep extends AbstractStep<Void, Void> {
     }
 
     @Override
-    public Class<Void> getInputType() {
-        return Void.class;
-    }
-
-    @Override
-    public Void resolveInput(FlowContext context) throws ResolveInputException {
-        return null;
-    }
-
-    @Override
-    protected Void doProcess(Void input, FlowContext context) {
-        return null;
-    }
-
-    @Override
-    protected void writeOutput(Void output, FlowContext context) {
+    protected Map<String, Object> doProcess(Map<String, Object> input) {
+        return Map.of();
     }
 }

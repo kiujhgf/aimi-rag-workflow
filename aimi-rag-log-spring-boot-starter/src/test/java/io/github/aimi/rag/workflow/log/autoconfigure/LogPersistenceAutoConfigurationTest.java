@@ -39,7 +39,7 @@ class LogPersistenceAutoConfigurationTest {
     }
 
     private static Flow minimalFlow() {
-        return FlowBuilder.create().build();
+        return FlowBuilder.create().start().end().build();
     }
 
     private static int tableCount(DataSource dataSource) {

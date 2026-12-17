@@ -64,6 +64,7 @@ public class TestRemoteConn {
         EmbeddingModel embeddingModel = new OpenAiEmbeddingModel(openAiApi, MetadataMode.EMBED, options);
 
         Flow flow = FlowBuilder.create()
+                .start()
                 .step(StringInputStep.builder().build())
                 .step(FixedSizeChunkingStep.builder(100)
                         .overlap(50)
@@ -74,6 +75,7 @@ public class TestRemoteConn {
                         .indexName("ingest_flow_test")
                         .indexStrategy(IndexStrategy.DROP_AND_CREATE)
                         .build())
+                .end()
                 .build();
 
         FlowContext context = FlowContext.create();

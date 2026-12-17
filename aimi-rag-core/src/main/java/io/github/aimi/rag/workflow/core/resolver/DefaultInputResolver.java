@@ -1,252 +1,205 @@
 package io.github.aimi.rag.workflow.core.resolver;
 
 import io.github.aimi.rag.workflow.core.exception.ResolveInputException;
-import io.github.aimi.rag.workflow.core.model.FlowContext;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.ParameterizedType;
-import java.lang.reflect.Type;
-import java.lang.reflect.Modifier;
-import java.util.Collection;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
-public class DefaultInputResolver<I> implements InputResolver<I> {
+/**
+ * 默认输入解析器：基于 {@link StepParamMetadata} 把 context 中指定字段复制到全新 Map。
+ *
+ * <p>每个字段的映射关系（{@code contextKey -> inputKey}）与校验规则（必填、非空、
+ * 类型）都保存在对应的 {@link StepParamMetadata} 中，解析时统一完成映射与校验。</p>
+ *
+ * <p>支持两种模式：</p>
+ * <ul>
+ *     <li>字段复制（{@link #of(String, String...)} / {@link #builder(String)}）：按 metadata
+ *     复制指定字段并校验；</li>
+ *     <li>首个可用（{@link #first(String, String, String...)}）：按顺序取第一个非空字段。</li>
+ * </ul>
+ */
+public class DefaultInputResolver implements InputResolver {
 
-    protected final Class<I> type;
-    protected final String stepName;
+    private final String stepName;
+    private final Map<String, StepParamMetadata> params;
+    private final String firstInputKey;
+    private final String[] firstContextKeys;
 
-    public DefaultInputResolver(Class<I> type, String stepName) {
-        this.type = type;
+    private DefaultInputResolver(String stepName,
+                                 Map<String, StepParamMetadata> params,
+                                 String firstInputKey,
+                                 String[] firstContextKeys) {
         this.stepName = stepName;
+        this.params = params;
+        this.firstInputKey = firstInputKey;
+        this.firstContextKeys = firstContextKeys;
+    }
+
+    /** 不复制任何字段，返回空 Map。 */
+    public static DefaultInputResolver empty(String stepName) {
+        return builder(stepName).build();
+    }
+
+    /** 按原 key 复制指定字段（{@code contextKey == inputKey}）。 */
+    public static DefaultInputResolver of(String stepName, String... contextKeys) {
+        Builder builder = builder(stepName);
+        for (String key : contextKeys) {
+            builder.param(key);
+        }
+        return builder.build();
+    }
+
+    /** 按顺序取第一个非空字段，以 {@code inputKey} 放入输入 Map；全部缺失抛异常。 */
+    public static DefaultInputResolver first(String stepName, String inputKey, String... contextKeys) {
+        if (contextKeys == null || contextKeys.length == 0) {
+            throw new IllegalArgumentException("contextKeys must not be empty");
+        }
+        return new DefaultInputResolver(stepName, Collections.emptyMap(), inputKey, contextKeys.clone());
+    }
+
+    public static Builder builder(String stepName) {
+        return new Builder(stepName);
     }
 
     @Override
-    public I resolve(FlowContext context) throws ResolveInputException {
-        if (type == null) {
-            throw new ResolveInputException(stepName, "type", "Type cannot be null");
+    public Map<String, Object> resolve(Map<String, Object> context) throws ResolveInputException {
+        if (firstContextKeys != null) {
+            return resolveFirst(context);
         }
 
-        if (type.isInterface() || Modifier.isAbstract(type.getModifiers())) {
-            return resolveByType(context);
-        }
-
-        return resolveByFields(context);
-    }
-
-    @SuppressWarnings("unchecked")
-    protected I resolveByType(FlowContext context) throws ResolveInputException {
-        String[] candidateKeys = generateCandidateKeys(type);
-
-        for (String key : candidateKeys) {
-            Object value = context.get(key);
-            if (value != null && type.isInstance(value)) {
-                return (I) value;
+        Map<String, Object> input = new HashMap<>();
+        params.forEach((contextKey, metadata) -> {
+            Object value = context.get(contextKey);
+            if (value == null) {
+                value = metadata.getDefaultValue();
             }
-        }
-
-        throw new ResolveInputException(stepName, String.join(", ", candidateKeys),
-                "No input found in FlowContext for type: " + type.getSimpleName());
+            input.put(metadata.getInputKey(), value);
+        });
+        return input;
     }
 
-    protected I resolveByFields(FlowContext context) throws ResolveInputException {
-        try {
-            I instance = type.getDeclaredConstructor().newInstance();
-            Field[] fields = type.getDeclaredFields();
-
-            for (Field field : fields) {
-                if (Modifier.isStatic(field.getModifiers()) || Modifier.isFinal(field.getModifiers())) {
-                    continue;
+    @Override
+    public void validate(Map<String, Object> context) {
+        params.forEach((contextKey, metadata) -> {
+            Object value = context.get(contextKey);
+            if (value == null) {
+                value = metadata.getDefaultValue();
+            }
+            if (value == null) {
+                if (metadata.isRequired()) {
+                    throw new ResolveInputException(stepName, contextKey, "missing required input");
                 }
-
-                field.setAccessible(true);
-                String fieldName = field.getName();
-                Class<?> fieldType = field.getType();
-
-                Object value = resolveFieldValue(context, fieldName, fieldType);
-                if (value != null) {
-                    field.set(instance, value);
-                }
+                return;
             }
-
-            return instance;
-        } catch (NoSuchMethodException e) {
-            return resolveByType(context);
-        } catch (Exception e) {
-            throw new ResolveInputException(stepName, type.getSimpleName(), e);
-        }
+            Class<?> type = metadata.getType();
+            if (type != null && !type.isInstance(value)) {
+                throw new ResolveInputException(stepName, contextKey,
+                        "type mismatch: expected " + type.getSimpleName()
+                                + " but got " + value.getClass().getSimpleName());
+            }
+        });
     }
 
-    protected Object resolveFieldValue(FlowContext context, String fieldName, Class<?> fieldType) {
-        Object value = context.get(fieldName);
-        if (value != null && fieldType.isInstance(value)) {
-            return value;
-        }
-        return null;
-    }
-
-    private String[] generateCandidateKeys(Class<?> type) {
-        String simpleName = type.getSimpleName();
-        String lowerFirst = simpleName.substring(0, 1).toLowerCase() + simpleName.substring(1);
-
-        return new String[]{
-                lowerFirst,
-                simpleName,
-                simpleName.toLowerCase(),
-                lowerFirst + "s",
-                simpleName + "s",
-                "input",
-                "data"
-        };
-    }
-
-    protected static <T> T get(FlowContext context, String key, Class<T> type) throws ResolveInputException {
-        Object value = context.get(key);
-        if (value == null) {
-            throw new ResolveInputException("util", key, "Key '" + key + "' not found in FlowContext");
-        }
-        if (!type.isInstance(value)) {
-            throw new ResolveInputException("util", key,
-                    "Expected type: " + type.getSimpleName() +
-                            ", but got: " + value.getClass().getSimpleName());
-        }
-        return type.cast(value);
-    }
-
-    protected static <T> T get(FlowContext context, String key, Class<T> rawType, Type elementType) throws ResolveInputException {
-        Object value = context.get(key);
-        if (value == null) {
-            throw new ResolveInputException("util", key, "Key '" + key + "' not found in FlowContext");
-        }
-        if (!rawType.isInstance(value)) {
-            throw new ResolveInputException("util", key,
-                    "Expected type: " + rawType.getSimpleName() +
-                            ", but got: " + value.getClass().getSimpleName());
-        }
-        if (elementType != null && value instanceof Collection<?> collection) {
-            validateCollectionElementType(collection, elementType, key);
-        }
-        return rawType.cast(value);
-    }
-
-    private static void validateCollectionElementType(Collection<?> collection, Type elementType, String key) throws ResolveInputException {
-        Class<?> elementClass = elementType instanceof Class<?> ? (Class<?>) elementType 
-                : elementType instanceof ParameterizedType ? (Class<?>) ((ParameterizedType) elementType).getRawType() 
-                : Object.class;
-        
-        for (Object item : collection) {
-            if (item != null && !elementClass.isInstance(item)) {
-                throw new ResolveInputException("util", key,
-                        "Collection contains element of type: " + item.getClass().getSimpleName() +
-                                ", expected: " + elementClass.getSimpleName());
+    private Map<String, Object> resolveFirst(Map<String, Object> context) throws ResolveInputException {
+        for (String contextKey : firstContextKeys) {
+            Object value = context.get(contextKey);
+            if (value != null) {
+                Map<String, Object> input = new HashMap<>();
+                input.put(firstInputKey, value);
+                return input;
             }
         }
+        throw new ResolveInputException(stepName, String.join(", ", firstContextKeys),
+                "No input found in FlowContext");
     }
 
-    protected static <T> T getOrDefault(FlowContext context, String key, Class<T> type, T defaultValue) {
-        Object value = context.get(key);
-        if (value == null) {
-            return defaultValue;
-        }
-        if (!type.isInstance(value)) {
-            return defaultValue;
-        }
-        return type.cast(value);
-    }
+    public static class Builder {
 
-    protected static boolean has(FlowContext context, String key) {
-        return context.get(key) != null;
-    }
+        private final String stepName;
+        private final Map<String, StepParamMetadata.Builder> params = new LinkedHashMap<>();
 
-    public static class ByKeyResolver<I> extends DefaultInputResolver<I> {
-
-        private final String key;
-        private final Class<?> rawType;
-        private final Type elementType;
-
-        public ByKeyResolver(String key, Class<?> rawType, String stepName) {
-            this(key, rawType, null, stepName);
+        private Builder(String stepName) {
+            this.stepName = stepName;
         }
 
-        public ByKeyResolver(String key, Class<?> rawType, Type elementType, String stepName) {
-            super(null, stepName);
-            this.key = key;
-            this.rawType = rawType;
-            this.elementType = elementType;
+        private StepParamMetadata.Builder metadata(String contextKey) {
+            return params.computeIfAbsent(contextKey, StepParamMetadata::builder);
         }
 
-        @SuppressWarnings("unchecked")
-        @Override
-        public I resolve(FlowContext context) throws ResolveInputException {
-            if (elementType != null) {
-                return (I) get(context, key, rawType, elementType);
+        /** 声明一个按原 key 复制的字段。 */
+        public Builder param(String contextKey) {
+            metadata(contextKey);
+            return this;
+        }
+
+        /** 声明一个字段并重命名为 {@code inputKey}。 */
+        public Builder param(String contextKey, String inputKey) {
+            metadata(contextKey).inputKey(inputKey);
+            return this;
+        }
+
+        /** 声明一个字段并配置期望类型。 */
+        public Builder param(String contextKey, Class<?> type) {
+            metadata(contextKey).type(type);
+            return this;
+        }
+
+        /** 声明一个字段并标记是否必填。 */
+        public Builder param(String contextKey, boolean required) {
+            if (required) {
+                metadata(contextKey).required();
+            } else {
+                metadata(contextKey);
             }
-            return (I) get(context, key, rawType);
-        }
-    }
-
-    public static class ByKeyOrDefaultResolver<I> extends DefaultInputResolver<I> {
-
-        private final String key;
-        private final Class<I> type;
-        private final I defaultValue;
-
-        public ByKeyOrDefaultResolver(String key, Class<I> type, I defaultValue) {
-            super(null, "util");
-            this.key = key;
-            this.type = type;
-            this.defaultValue = defaultValue;
+            return this;
         }
 
-        @Override
-        public I resolve(FlowContext context) throws ResolveInputException {
-            return getOrDefault(context, key, type, defaultValue);
-        }
-    }
-
-    public static class ByMultipleKeysResolver<I> extends DefaultInputResolver<I> {
-
-        private final String[] keys;
-        private final Class<?> rawType;
-        private final Type elementType;
-
-        public ByMultipleKeysResolver(String[] keys, Class<?> rawType, String stepName) {
-            this(keys, rawType, null, stepName);
+        /** 声明一个字段：映射 + 类型。 */
+        public Builder param(String contextKey, String inputKey, Class<?> type) {
+            metadata(contextKey).inputKey(inputKey).type(type);
+            return this;
         }
 
-        public ByMultipleKeysResolver(String[] keys, Class<?> rawType, Type elementType, String stepName) {
-            super(null, stepName);
-            this.keys = keys;
-            this.rawType = rawType;
-            this.elementType = elementType;
-        }
-
-        @SuppressWarnings("unchecked")
-        @Override
-        public I resolve(FlowContext context) throws ResolveInputException {
-            for (String key : keys) {
-                Object value = getOrDefault(context, key, rawType, elementType, null);
-                if (value != null) {
-                    return (I) value;
-                }
+        /** 声明一个字段：映射 + 必填。 */
+        public Builder param(String contextKey, String inputKey, boolean required) {
+            StepParamMetadata.Builder b = metadata(contextKey).inputKey(inputKey);
+            if (required) {
+                b.required();
             }
-            throw new ResolveInputException(stepName, String.join(", ", keys), "No input found in FlowContext");
+            return this;
+        }
+
+        /** 声明一个字段：映射 + 类型 + 必填。 */
+        public Builder param(String contextKey, String inputKey, Class<?> type, boolean required) {
+            StepParamMetadata.Builder b = metadata(contextKey).inputKey(inputKey).type(type);
+            if (required) {
+                b.required();
+            }
+            return this;
+        }
+
+        /** 为 {@code contextKey} 配置默认值。 */
+        public Builder defaultValue(String contextKey, Object value) {
+            metadata(contextKey).defaultValue(value);
+            return this;
+        }
+
+        public DefaultInputResolver build() {
+            Map<String, StepParamMetadata> built = new LinkedHashMap<>();
+            params.forEach((contextKey, metadata) -> built.put(contextKey, metadata.build()));
+            return new DefaultInputResolver(stepName, Collections.unmodifiableMap(built), null, null);
         }
     }
 
-    protected static <T> T getOrDefault(FlowContext context, String key, Class<T> type, Type elementType, T defaultValue) {
-        Object value = context.get(key);
-        if (value == null) {
-            return defaultValue;
+    @Override
+    public String toString() {
+        if (firstContextKeys != null) {
+            return "DefaultInputResolver{first=" + Arrays.toString(firstContextKeys)
+                    + " -> " + firstInputKey + "}";
         }
-        if (!type.isInstance(value)) {
-            return defaultValue;
-        }
-        if (elementType != null && value instanceof Collection<?> collection) {
-            try {
-                validateCollectionElementType(collection, elementType, key);
-            } catch (ResolveInputException e) {
-                return defaultValue;
-            }
-        }
-        return type.cast(value);
+        return "DefaultInputResolver{params=" + params + "}";
     }
 }

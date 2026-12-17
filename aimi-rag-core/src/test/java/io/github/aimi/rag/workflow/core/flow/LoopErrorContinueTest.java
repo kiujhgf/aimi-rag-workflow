@@ -61,7 +61,7 @@ class LoopErrorContinueTest {
         assertEquals(1, next.getExecutionCount());
         assertEquals(2, deciderCalls.get());
 
-        StepErrorInfo info = handler.getExecutedContexts().get(0).get(StepErrorInfo.CONTEXT_KEY);
+        StepErrorInfo info = (StepErrorInfo) handler.getExecutedContexts().get(0).get(StepErrorInfo.CONTEXT_KEY);
         assertNotNull(info);
         assertEquals("risky", info.getStepName());
     }

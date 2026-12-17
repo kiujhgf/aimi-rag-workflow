@@ -1,24 +1,29 @@
 package io.github.aimi.rag.workflow.query.step.embedding;
 
-import io.github.aimi.rag.workflow.core.exception.StepExecuteException;
 import io.github.aimi.rag.workflow.core.model.FlowCategory;
-import io.github.aimi.rag.workflow.core.model.FlowContext;
 import io.github.aimi.rag.workflow.core.model.StepType;
+import io.github.aimi.rag.workflow.core.resolver.DefaultInputResolver;
 import io.github.aimi.rag.workflow.core.resolver.InputResolver;
 import io.github.aimi.rag.workflow.core.resolver.OutputResolver;
 import io.github.aimi.rag.workflow.core.step.AbstractStep;
 
-public abstract class QueryEmbeddingStep extends AbstractStep<String, float[]> {
+public abstract class AbstractQueryEmbeddingStep extends AbstractStep {
 
-    protected QueryEmbeddingStep() {
-        super();
+    /** 上下文中的查询文本 key。 */
+    public static final String QUERY_TEXT_KEY = "query_text";
+
+    /** 输出到上下文中的查询向量 key。 */
+    public static final String QUERY_VECTOR_KEY = "query_vector";
+
+    protected AbstractQueryEmbeddingStep() {
+        super(DefaultInputResolver.of("query-embedding", QUERY_TEXT_KEY));
     }
 
-    protected QueryEmbeddingStep(InputResolver<String> inputResolver) {
+    protected AbstractQueryEmbeddingStep(InputResolver inputResolver) {
         super(inputResolver);
     }
 
-    protected QueryEmbeddingStep(InputResolver<String> inputResolver, OutputResolver<float[]> outputResolver) {
+    protected AbstractQueryEmbeddingStep(InputResolver inputResolver, OutputResolver outputResolver) {
         super(inputResolver, outputResolver);
     }
 
@@ -36,12 +41,4 @@ public abstract class QueryEmbeddingStep extends AbstractStep<String, float[]> {
     public FlowCategory getCategory() {
         return FlowCategory.QUERY;
     }
-
-    @Override
-    public Class<String> getInputType() {
-        return String.class;
-    }
-
-    @Override
-    protected abstract float[] doProcess(String input, FlowContext context) throws StepExecuteException;
 }

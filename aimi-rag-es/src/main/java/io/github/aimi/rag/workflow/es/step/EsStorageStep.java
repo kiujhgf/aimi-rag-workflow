@@ -1,28 +1,26 @@
 package io.github.aimi.rag.workflow.es.step;
 
 import io.github.aimi.rag.workflow.core.exception.StepExecuteException;
-import io.github.aimi.rag.workflow.core.exception.StepValidationException;
 import io.github.aimi.rag.workflow.core.model.FlowContext;
-import io.github.aimi.rag.workflow.core.model.StepType;
 import io.github.aimi.rag.workflow.core.resolver.DefaultInputResolver;
 import io.github.aimi.rag.workflow.core.resolver.DefaultOutputResolver;
 import io.github.aimi.rag.workflow.core.resolver.InputResolver;
 import io.github.aimi.rag.workflow.core.resolver.OutputResolver;
-import io.github.aimi.rag.workflow.core.step.Step;
 import io.github.aimi.rag.workflow.es.client.EsClient;
 import io.github.aimi.rag.workflow.es.client.IndexStrategy;
 import io.github.aimi.rag.workflow.es.converter.DefaultStorageItemConverter;
 import io.github.aimi.rag.workflow.es.converter.StorageItemConverter;
 import io.github.aimi.rag.workflow.ingest.model.StorageItem;
 import io.github.aimi.rag.workflow.ingest.model.StorageResult;
-import io.github.aimi.rag.workflow.ingest.step.storage.StorageStep;
+import io.github.aimi.rag.workflow.ingest.step.storage.AbstractStorageStep;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
-public class EsStorageStep extends StorageStep<StorageItem> {
+public class EsStorageStep extends AbstractStorageStep {
 
     private static final String DEFAULT_INDEX = "aimi_rag_default";
 
@@ -33,8 +31,8 @@ public class EsStorageStep extends StorageStep<StorageItem> {
     private final StorageItemConverter converter;
 
     private EsStorageStep(EsClient esClient, int dims, String indexName, IndexStrategy indexStrategy,
-                          StorageItemConverter converter, InputResolver<List<StorageItem>> inputResolver,
-                          OutputResolver<StorageResult> outputResolver) {
+                          StorageItemConverter converter, InputResolver inputResolver,
+                          OutputResolver outputResolver) {
         super(inputResolver, outputResolver);
         this.esClient = esClient;
         this.indexName = indexName;
@@ -53,15 +51,19 @@ public class EsStorageStep extends StorageStep<StorageItem> {
     }
 
     @Override
-    protected StorageResult doProcess(List<StorageItem> input, FlowContext context) throws StepExecuteException {
+    @SuppressWarnings("unchecked")
+    protected Map<String, Object> doProcess(Map<String, Object> input) throws StepExecuteException {
+        List<StorageItem> items = (List<StorageItem>) input.get(ITEMS_KEY);
         try {
+            // 转换器沿用 FlowContext 视图：以输入 Map 构造一个只读上下文
+            FlowContext converterContext = FlowContext.from(input);
             List<Map<String, Object>> docs = new ArrayList<>();
-            for (StorageItem item : input) {
-                docs.add(converter.toDoc(item, context));
+            for (StorageItem item : items) {
+                docs.add(converter.toDoc(item, converterContext));
             }
             ensureIndex();
             esClient.bulk(indexName, docs);
-            return new StorageResult(docs.size());
+            return Collections.singletonMap(STORAGE_RESULT_KEY, new StorageResult(docs.size()));
         } catch (IOException e) {
             throw new StepExecuteException(getName(), "Failed to bulk index to ES", e);
         } catch (Exception e) {
@@ -102,8 +104,9 @@ public class EsStorageStep extends StorageStep<StorageItem> {
         private String indexName = DEFAULT_INDEX;
         private IndexStrategy indexStrategy = IndexStrategy.CREATE_IF_NOT_EXISTS;
         private StorageItemConverter converter = new DefaultStorageItemConverter();
-        private InputResolver<List<StorageItem>> inputResolver = new DefaultInputResolver.ByMultipleKeysResolver<>(new String[]{"embeddings", "chunks"}, List.class, "es-storage");
-        private OutputResolver<StorageResult> outputResolver = new DefaultOutputResolver<>("storage_result");
+        private InputResolver inputResolver = DefaultInputResolver.first(
+                "es-storage", ITEMS_KEY, "embeddings", "chunks");
+        private OutputResolver outputResolver = DefaultOutputResolver.identity();
 
         private Builder(EsClient esClient) {
             this.esClient = esClient;
@@ -129,12 +132,12 @@ public class EsStorageStep extends StorageStep<StorageItem> {
             return this;
         }
 
-        public Builder inputResolver(InputResolver<List<StorageItem>> inputResolver) {
+        public Builder inputResolver(InputResolver inputResolver) {
             this.inputResolver = inputResolver;
             return this;
         }
 
-        public Builder outputResolver(OutputResolver<StorageResult> outputResolver) {
+        public Builder outputResolver(OutputResolver outputResolver) {
             this.outputResolver = outputResolver;
             return this;
         }

@@ -17,6 +17,7 @@ import org.springframework.ai.chat.prompt.Prompt;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -112,7 +113,7 @@ class ChatGenerationStepTest {
         ChatModel chatModel = mockModelReturning("模型答案");
         ChatGenerationStep step = ChatGenerationStep.builder(ChatClient.create(chatModel))
                 .userPrompt("你好")
-                .outputResolver((answer, ctx) -> ctx.set("custom_answer", answer))
+                .outputResolver((outputs, ctx) -> ctx.set("custom_answer", outputs.get(ChatGenerationStep.ANSWER_KEY)))
                 .build();
 
         FlowContext context = FlowContext.create().set("conversation_id", "conv-1");
@@ -126,10 +127,20 @@ class ChatGenerationStepTest {
     void shouldUseCustomInputResolver() {
         ChatGenerationStep step = ChatGenerationStep.builder(ChatClient.create(mock(ChatModel.class)))
                 .userPrompt("你好")
-                .inputResolver(ctx -> "resolved-" + ctx.get("user_id", String.class))
+                .inputResolver(new InputResolver() {
+                    @Override
+                    public Map<String, Object> resolve(Map<String, Object> context) {
+                        return Map.of("user_id", "resolved-" + context.get("user_id"));
+                    }
+
+                    @Override
+                    public void validate(Map<String, Object> context) {
+                    }
+                })
                 .build();
 
-        assertEquals("resolved-u1", step.resolveInput(FlowContext.create().set("user_id", "u1")));
+        assertEquals(Map.of("user_id", "resolved-u1"),
+                step.resolveInput(FlowContext.create().set("user_id", "u1")));
     }
 
     @Test
